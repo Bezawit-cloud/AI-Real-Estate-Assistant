@@ -1,0 +1,45 @@
+# Keep the Docker build context small and free of secrets.
+# Docker is part of the planned architecture (Week 8), so this file is added
+# now even though the Dockerfile itself does not exist yet.
+
+# Version control / CI
+.git
+.gitignore
+.github
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Virtual environments
+.venv/
+venv/
+env/
+
+# Local secrets and environment files (keep the template)
+.env
+.env.*
+!.env.example
+
+# Development-only material not needed in the runtime image
+tests/
+eval/
+docs/
+scripts/
+*.md
+!README.md
+
+# Local databases
+*.sqlite3
+*.db
+
+# Editors / OS
+.idea/
+.vscode/
+Thumbs.db
+Desktop.ini
+*.log
