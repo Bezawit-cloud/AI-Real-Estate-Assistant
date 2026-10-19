@@ -1,14 +1,7 @@
 # Project metadata for the AI Real Estate Assistant.
 #
-# Foundational configuration only. This repository is at the pre-development
-# stage: the folder skeleton and the files in this list exist, but no
-# application code has been written yet.
-#
-# Runtime and development dependencies are intentionally left EMPTY. The project
-# plan defines the stack (FastAPI, PostgreSQL, SQLAlchemy 2.0 + Alembic,
-# Pydantic v2, pytest, one LLM provider SDK), but dependencies are added in
-# Week 1 via `uv add`, which will also generate uv.lock. No lockfile is
-# committed until then.
+# Week 1 foundation: FastAPI + PostgreSQL. Database models, Alembic and the
+# property/search endpoints are added in later steps, not here.
 
 [build-system]
 requires = ["hatchling"]
@@ -20,20 +13,21 @@ version = "0.0.0"
 description = "Single-agent, tool-calling assistant that answers property inquiries from a PostgreSQL inventory, captures consented leads and hands off to a human. An 8-week learning and portfolio project."
 readme = "README.md"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "fastapi>=0.148.0",
+    "uvicorn[standard]>=0.54.0",
+]
 
-[project.optional-dependencies]
-# Populated in Week 1 with the project's development tools (pytest, etc.).
-dev = []
+[dependency-groups]
+# Test-only tools. `uv sync` installs these; production installs can skip them.
+dev = [
+    "httpx>=0.28.1",
+    "pytest>=9.1.1",
+]
 
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
 [tool.pytest.ini_options]
-# Tests live in tests/ and are added from Week 1 onward.
 testpaths = ["tests"]
 addopts = "-q"
-
-[tool.uv]
-# uv resolves and locks dependencies into uv.lock (committed once it exists).
-# Run `uv sync` / `uv add ...` only when implementation begins in Week 1.

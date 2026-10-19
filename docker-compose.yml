@@ -1,0 +1,24 @@
+# PostgreSQL only. The FastAPI app runs on the host with `uv run uvicorn`.
+# Compose reads `.env` automatically; the defaults match `.env.example` so a
+# fresh clone works without copying the file.
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-realestate}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-realestate}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      # Named volume: dropping the container does not drop the data.
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      # Reports "healthy" only when PostgreSQL accepts connections.
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+volumes:
+  postgres_data:
