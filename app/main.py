@@ -1,6 +1,9 @@
 from fastapi import FastAPI
 
+from app.api.properties import router as properties_router
+
 app = FastAPI(title="AI Real Estate Assistant")
+app.include_router(properties_router)
 
 
 @app.get("/health")
