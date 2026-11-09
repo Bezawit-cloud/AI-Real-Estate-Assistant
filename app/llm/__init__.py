@@ -11,6 +11,7 @@ from app.llm.client import (
     LLMTimeoutError,
     LLMUsage,
 )
+from app.llm.extraction import extract_requirements
 from app.llm.fake import FakeLLMClient
 from app.llm.requirements import (
     Clarification,
@@ -36,4 +37,5 @@ __all__ = [
     "ListingType",
     "PropertyType",
     "Requirements",
+    "extract_requirements",
 ]
