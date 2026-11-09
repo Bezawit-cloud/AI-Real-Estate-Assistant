@@ -4,10 +4,11 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, or_, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session, joinedload
 
-from app.db.models import Area, AreaAlias, Property
+from app.db.models import Property
+from app.db.search import PropertySearchFilters, search_properties
 from app.db.session import get_db
 
 router = APIRouter(prefix="/properties", tags=["properties"])
@@ -47,25 +48,6 @@ class PropertyResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-def _resolve_area_id(session: Session, area: str) -> int | None:
-    """Match a trimmed, case-insensitive name or alias exactly.
-
-    There is deliberately no child-area expansion and no fuzzy matching.
-    """
-    normalized = area.strip().lower()
-    return session.scalar(
-        select(Area.id)
-        .outerjoin(AreaAlias, AreaAlias.area_id == Area.id)
-        .where(
-            or_(
-                func.lower(func.btrim(Area.name)) == normalized,
-                AreaAlias.alias == normalized,
-            )
-        )
-        .limit(1)
-    )
-
-
 @router.get("", response_model=list[PropertyResponse])
 def list_properties(
     session: SessionDep,
@@ -85,31 +67,21 @@ def list_properties(
             detail="min_price must be less than or equal to max_price",
         )
 
-    statement = select(Property).options(joinedload(Property.area))
-
-    if listing_type is not None:
-        statement = statement.where(Property.listing_type == listing_type)
-    if property_type is not None:
-        statement = statement.where(Property.property_type == property_type)
-    if min_price is not None:
-        statement = statement.where(Property.price_etb >= min_price)
-    if max_price is not None:
-        statement = statement.where(Property.price_etb <= max_price)
-    if bedrooms is not None:
-        statement = statement.where(Property.bedrooms == bedrooms)
-    if status is not None:
-        statement = statement.where(Property.status == status)
-
-    if area is not None:
-        area_id = _resolve_area_id(session, area)
-        if area_id is None:
-            # Returning everything would silently drop an area filter the
-            # caller asked for, so an unknown area means no matches.
-            return []
-        statement = statement.where(Property.area_id == area_id)
-
-    statement = statement.order_by(Property.id).offset(offset).limit(limit)
-    return list(session.scalars(statement).all())
+    result = search_properties(
+        session,
+        PropertySearchFilters(
+            listing_type=listing_type,
+            property_type=property_type,
+            area=area,
+            min_price=min_price,
+            max_price=max_price,
+            bedrooms=bedrooms,
+            status=status,
+            limit=limit,
+            offset=offset,
+        ),
+    )
+    return list(result.properties)
 
 
 @router.get("/{property_id}", response_model=PropertyResponse)
