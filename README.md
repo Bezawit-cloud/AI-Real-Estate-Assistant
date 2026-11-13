@@ -9,12 +9,15 @@ The core rule is **the LLM proposes, the backend decides**. The model never
 receives database access and never supplies property rows. All returned
 properties come from SQL queries.
 
-> **Current status: Week 2 natural-language understanding milestone complete.**
+> **Current status: Week 3 implementation complete; live provider verification
+> blocked.**
 > The repository contains a working PostgreSQL inventory, property API,
-> Gemini-backed extraction, clarification policy, database-backed area
-> resolution, and a measured evaluation harness. The agent loop, conversation
-> state, lead capture, viewing requests, messaging channels, and deployment are
-> **not implemented yet**.
+> Gemini-backed extraction, a bounded agent loop, five permission-aware tools,
+> persistent conversation history, and per-turn tracing. Automated tests pass.
+> Live Gemini verification is blocked by provider HTTP 503/504 responses, so no
+> successful live tool-calling interaction or live model accuracy is claimed.
+> A chat HTTP endpoint, consent UI, messaging channels, lead administration, and
+> deployment are **not implemented yet**.
 
 ---
 
@@ -24,16 +27,50 @@ properties come from SQL queries.
 - Pydantic contracts for `Requirements` and `Clarification`.
 - Provider-independent `LLMClient` contract plus a deterministic fake client.
 - Google Gemini adapter using the official `google-genai` SDK.
-- 40 labeled synthetic evaluation cases: 30 development, 10 held-out.
+- 40 labeled synthetic extraction cases: 30 development, 10 held-out.
+- 10 separate synthetic Week 3 tool-selection cases.
 - Exact-match, per-field, clarification, language, and failure-category metrics.
+- A separate tool-selection evaluator that captures model tool calls without
+  executing handlers or touching PostgreSQL.
 - PostgreSQL area resolution using canonical names and aliases.
 - A backend search flow from free-text message to database rows.
-- 183 automated tests, including PostgreSQL-backed integration tests.
+- A bounded hand-written agent loop with a default five-iteration limit.
+- Five permission-aware tools:
+  - `search_properties`
+  - `get_property_details`
+  - `save_customer_lead`
+  - `create_viewing_request`
+  - `handoff_to_agent`
+- Persistent conversation history and per-turn traces.
+- Conversation-bound consent records for lead capture.
+- Trusted authorization before storing viewing/handoff contact details.
+- Best-effort PII redaction in persisted tool-call arguments and trace text.
+- 392 automated tests, including PostgreSQL-backed integration tests.
 
-Not implemented: agent loop/tool calling, multi-turn conversation state, lead
-capture, consent records, viewing requests, WhatsApp/Telegram integration,
-authentication, or production deployment. See
+Not implemented: chat HTTP endpoint, frontend, consent UI, lead administration,
+WhatsApp/Telegram integration, authentication, or production deployment. See
 [`docs/project-plan.md`](docs/project-plan.md) for the wider roadmap.
+
+## Week 3 acceptance checklist
+
+| Requirement | Status | Evidence |
+|---|---|---|
+| Provider-neutral LLM contracts | Complete | `app/llm/client.py`; unit tests |
+| Gemini tool-calling adapter | Complete | `app/llm/gemini.py`; mocked tests; live provider blocked |
+| Tool registry and permission allow-list | Complete | `app/agent/tools.py`; unit/integration tests |
+| Five real-estate tools | Complete | property and action tool modules; tests |
+| Pydantic argument validation | Complete | tool argument models; malformed-argument tests |
+| Bounded agent loop | Complete | `app/agent/runtime.py`; iteration-limit tests |
+| Trusted consent enforcement | Complete | conversation-bound consent; cross-conversation tests |
+| Conversation persistence | Complete | `conversations`/`conversation_messages`; integration tests |
+| Turn tracing | Complete | `turn_traces`; persisted trace tests |
+| Error handling | Complete | safe provider/tool/persistence outcomes; tests |
+| Malformed-argument demonstration | Complete | persisted invalid-argument trace; handler spy |
+| Ten-case tool-selection evaluation | Complete infrastructure; live result blocked | dataset, evaluator, 13 tests; live HTTP 504 |
+
+**Live verification status:** blocked by external Gemini availability. The
+implementation and automated tests are complete, but no successful live
+tool-calling interaction or live model accuracy has been demonstrated.
 
 ## Architecture
 
@@ -65,6 +102,53 @@ Database-backed results
 `app/llm/search_flow.py` wires extraction, area resolution, and property search
 together as a Python function. There is no chat HTTP endpoint yet.
 
+### Agent runtime
+
+`app/agent/runtime.py` exposes:
+
+```python
+run_agent(conversation_id, user_message, *, client, ...)
+```
+
+Flow:
+
+```text
+Conversation history
+    │
+    ▼
+run_agent()
+    │  load history + append user message
+    │  create turn trace
+    ▼
+Gemini with authorized tool definitions
+    │
+    ├── final text ──────────────────────────► persist assistant reply
+    │
+    └── tool call(s)
+            │
+            ▼
+      ToolRegistry
+      - unknown/permission checks
+      - Pydantic argument validation
+      - trusted ToolContext
+            │
+            ▼
+      Python tool handler → PostgreSQL
+            │
+            ▼
+      structured ToolResult
+            │
+            ▼
+      append tool result → Gemini again
+            │
+            └── repeat up to LLM_MAX_ITERATIONS (default 5)
+```
+
+The model never executes SQL or Python directly. Tool errors are returned to
+Gemini as structured results so it can recover or explain the problem. Provider
+failures, empty responses, and iteration exhaustion produce safe customer replies
+and a failed-turn trace.
+
 ### Module responsibilities
 
 | Module | Responsibility |
@@ -78,7 +162,14 @@ together as a Python function. There is no chat HTTP endpoint yet.
 | `app/db/search.py` | Reusable `resolve_area()` and `search_properties()` query helpers. |
 | `app/api/properties.py` | `GET /properties` and `GET /properties/{id}`; uses the shared search helper. |
 | `app/llm/evaluation.py` | JSONL loader, scoring, failure categories, Markdown reports, and the guarded live CLI. |
-| `app/db/models/` | SQLAlchemy models for `areas`, `area_aliases`, and `properties`. |
+| `app/agent/runtime.py` | Bounded model → tool → model loop, safe fallbacks, history loading, and trace completion. |
+| `app/agent/tools.py` | `RegisteredTool`, `ToolRegistry`, permission allow-list, argument validation, safe errors, and trusted `ToolContext`. |
+| `app/agent/real_estate_tools.py` | Read-only property search/detail tools and JSON-safe serializers. |
+| `app/agent/action_tools.py` | Consented lead, viewing-request, and handoff tools. |
+| `app/agent/registry.py` | Combined five-tool registry for the agent loop. |
+| `app/db/actions.py` | Transactional lead, consent, viewing, and handoff writes. |
+| `app/db/conversations.py` | Conversation/message persistence and turn-trace helpers. |
+| `app/db/models/` | SQLAlchemy models for properties, areas, action records, conversations, and traces. |
 | `app/db/seed.py` | Idempotent synthetic seed data: 10 areas, 25 aliases, 50 properties. |
 
 ## Technology stack
@@ -155,6 +246,23 @@ The 100% development score reflects in-sample iteration. The 90% combined score
 is useful for reporting the complete set, but it must not be presented as the
 model's generalization accuracy.
 
+## Week 3 tool-selection evaluation
+
+This evaluation is separate from Week 2 extraction accuracy.
+
+- Dataset: `eval/cases/tool_selection.jsonl` — exactly 10 synthetic messages.
+- Coverage: all five tools plus no-tool, ambiguous, missing-information, and
+  prompt-injection cases.
+- The evaluator captures model tool calls without executing any tool handler or
+  writing to PostgreSQL.
+- It checks tool choice, Pydantic argument validity, required arguments,
+  expected argument values, no-tool decisions, and trusted-only argument keys.
+- Live report: [tool-selection-live.md](eval/reports/tool-selection-live.md).
+
+The live run was **blocked** by a provider HTTP 504 before any tool call. The
+report therefore contains no actual model tool-selection accuracy; it must not
+be interpreted as a model-quality result.
+
 ## Database integration
 
 - Area resolution is owned by `app/db/search.py`.
@@ -166,6 +274,22 @@ model's generalization accuracy.
   filter.
 - Property filters are applied in SQL: listing type, property type, min/max
   price, bedrooms, and status where supplied by the API.
+- Consent, leads, viewing requests, handoffs, conversations, messages, and turn
+  traces are persisted in PostgreSQL.
+- Lead capture requires a granted `lead_capture` consent record that belongs to
+  the current conversation, supplied through trusted `ToolContext`, never
+  through model arguments.
+- Legacy consent records without a conversation association cannot authorize
+  new leads.
+- Viewing-request and handoff contact details require separate trusted
+  `contact_storage_authorized` context; lead-capture consent is not reused for
+  those purposes.
+- Conversation messages are isolated by `conversation_id`; traces record model,
+  tokens, latency, tool events, errors, and outcome.
+- Sensitive contact arguments in persisted tool calls and traces are redacted,
+  including `preferred_time_text`. Trace user/assistant text is best-effort
+  redacted for phone numbers and email addresses.
+- Conversation history retains message text needed for continuity.
 - The database is the source of truth. The LLM never supplies rows, prices,
   addresses, or availability.
 - The 50 seeded properties are **fictional demonstration data**, not verified
@@ -218,9 +342,8 @@ With PostgreSQL running:
 uv run pytest -o addopts= --tb=no -q
 ```
 
-Expected result: **183 passed** (125 unit tests and 58 PostgreSQL-backed
-integration tests). Unit tests do not make live Gemini calls. The integration
-suite needs the Docker database and seeded inventory.
+Expected result: **392 passed**. Unit tests do not make live Gemini calls. The
+integration suite needs the Docker database and seeded inventory.
 
 ## Running the evaluation
 
@@ -252,6 +375,18 @@ uv run python -m app.llm.evaluation \
 - No API key is printed or included in reports.
 - Normal unit tests never make live API calls.
 
+### Week 3 tool selection
+
+```bash
+uv run python -m app.agent.tool_selection_evaluation \
+  --live --delay-seconds 4 \
+  --output eval/reports/tool-selection.md
+```
+
+This runner captures requested tool calls without executing any tool handler or
+writing to PostgreSQL. Without `--live` it exits before creating a provider
+client. It stops after the first provider error rather than retrying repeatedly.
+
 ## Limitations
 
 - **Held-out exact match is 60%**, not 90%. The combined figure is not a
@@ -270,8 +405,32 @@ uv run python -m app.llm.evaluation \
   `gemini-3.1-flash-lite`. Newer Flash models were rate-limited or unavailable
   during evaluation.
 - All properties are synthetic demonstration data. There are no live listings.
-- There is no production deployment, chat HTTP endpoint, agent loop, or
-  messaging integration yet.
+- There is no production deployment, chat HTTP endpoint, frontend, consent UI,
+  or messaging integration yet.
+- The agent runtime is a Python API, not an HTTP chat service. A trusted caller
+  must record consent for the same conversation and supply
+  `ToolContext(consent_id=...)`; lead capture otherwise returns
+  `consent_required`.
+- Consent records without a conversation association are treated as legacy and
+  cannot authorize new leads.
+- Viewing-request and handoff contact storage requires separate trusted
+  `contact_storage_authorized=True` context. There is no separate consent-record
+  purpose/audit row for those contact-storage authorizations yet.
+- Trace PII redaction is best-effort regex-based; it does not detect every phone
+  format, names, addresses, or other personal information.
+- Conversation history retains full user/assistant message content for
+  continuity, so customer PII can still exist there until a retention/deletion
+  policy is added.
+- Viewing requests store free-text preferred times; no structured date/time
+  validation exists yet.
+- Viewing requests and handoffs are not linked to a lead or conversation record.
+- Duplicate lead prevention is application-level; there is no unique database
+  constraint for concurrent requests.
+- Trace cost is stored as `NULL` because no reliable pricing table is configured.
+- The Week 3 tool-selection live evaluation is currently blocked by provider
+  HTTP 504; no actual model tool-selection accuracy is available yet.
+- The controlled live `search_properties` integration attempt is blocked by
+  provider HTTP 503 before any model response or tool call.
 
 ## Project documentation
 
@@ -280,3 +439,5 @@ uv run python -m app.llm.evaluation \
 - [Search evaluation cases](eval/cases/search.jsonl)
 - [NLU development cases](eval/cases/dev.jsonl)
 - [NLU held-out cases](eval/cases/held_out.jsonl)
+- [Tool-selection cases](eval/cases/tool_selection.jsonl)
+- [Tool-selection live report](eval/reports/tool-selection-live.md)

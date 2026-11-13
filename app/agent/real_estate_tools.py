@@ -1,0 +1,234 @@
+"""Real estate tools backed by the existing PostgreSQL search layer."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import date, datetime
+from decimal import Decimal
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from sqlalchemy.orm import Session
+
+from app.agent.tools import RegisteredTool, ToolContext, ToolRegistry
+from app.db.models import Property
+from app.db.search import (
+    AreaResolution,
+    PropertySearchFilters,
+    PropertySearchResult,
+    get_property_by_id,
+    search_properties,
+)
+from app.llm.requirements import ListingType, PropertyType
+
+SessionFactory = Callable[[], Session]
+
+SEARCH_PROPERTIES_TOOL = "search_properties"
+GET_PROPERTY_DETAILS_TOOL = "get_property_details"
+PROPERTY_TOOL_NAMES = frozenset(
+    {SEARCH_PROPERTIES_TOOL, GET_PROPERTY_DETAILS_TOOL}
+)
+
+
+class SearchPropertiesArgs(BaseModel):
+    """Customer-facing filters for a property search."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    listing_type: ListingType | None = None
+    property_type: PropertyType | None = None
+    area: str | None = Field(default=None, min_length=1, max_length=200)
+    min_budget_etb: int | None = Field(default=None, gt=0, strict=True)
+    max_budget_etb: int | None = Field(default=None, gt=0, strict=True)
+    bedrooms: int | None = Field(default=None, ge=0, le=10)
+    limit: int = Field(default=20, ge=1, le=100)
+
+    @model_validator(mode="after")
+    def _budget_range_is_ordered(self) -> "SearchPropertiesArgs":
+        if (
+            self.min_budget_etb is not None
+            and self.max_budget_etb is not None
+            and self.min_budget_etb > self.max_budget_etb
+        ):
+            raise ValueError(
+                "min_budget_etb must be less than or equal to max_budget_etb"
+            )
+        return self
+
+
+class GetPropertyDetailsArgs(BaseModel):
+    """Arguments for retrieving one property by its database ID."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    property_id: int = Field(gt=0, strict=True)
+
+
+def build_property_tools(
+    *,
+    session_factory: SessionFactory | None = None,
+) -> list[RegisteredTool]:
+    """Build the two property tools using a caller-supplied session factory."""
+    factory = _resolve_session_factory(session_factory)
+    return [
+        RegisteredTool(
+            name=SEARCH_PROPERTIES_TOOL,
+            description=(
+                "Search the property inventory using optional listing type, "
+                "property type, area, budget, and bedroom filters. Returns "
+                "compact property summaries."
+            ),
+            arguments_model=SearchPropertiesArgs,
+            handler=_make_search_handler(factory),
+        ),
+        RegisteredTool(
+            name=GET_PROPERTY_DETAILS_TOOL,
+            description=(
+                "Get full details for one property by its numeric ID."
+            ),
+            arguments_model=GetPropertyDetailsArgs,
+            handler=_make_details_handler(factory),
+        ),
+    ]
+
+
+def build_property_tool_registry(
+    *,
+    session_factory: SessionFactory | None = None,
+) -> ToolRegistry:
+    """Create a registry that permits only the two property tools."""
+    registry = ToolRegistry(allowed_tools=PROPERTY_TOOL_NAMES)
+    for tool in build_property_tools(session_factory=session_factory):
+        registry.register(tool)
+    return registry
+
+
+def _resolve_session_factory(
+    session_factory: SessionFactory | None,
+) -> SessionFactory:
+    if session_factory is not None:
+        return session_factory
+
+    # Imported lazily so unit tests can import the argument models and
+    # serializers without requiring database configuration.
+    from app.db.session import SessionLocal
+
+    return SessionLocal
+
+
+def _make_search_handler(session_factory: SessionFactory):
+    def handler(
+        arguments: SearchPropertiesArgs,
+        context: ToolContext,
+    ) -> dict[str, Any]:
+        with session_factory() as session:
+            result = search_properties(
+                session,
+                PropertySearchFilters(
+                    listing_type=arguments.listing_type,
+                    property_type=arguments.property_type,
+                    area=arguments.area,
+                    min_price=arguments.min_budget_etb,
+                    max_price=arguments.max_budget_etb,
+                    bedrooms=arguments.bedrooms,
+                    limit=arguments.limit,
+                ),
+            )
+            return _search_payload(result, arguments.limit)
+
+    return handler
+
+
+def _make_details_handler(session_factory: SessionFactory):
+    def handler(
+        arguments: GetPropertyDetailsArgs,
+        context: ToolContext,
+    ) -> dict[str, Any]:
+        with session_factory() as session:
+            property_row = get_property_by_id(session, arguments.property_id)
+            if property_row is None:
+                return {
+                    "found": False,
+                    "property_id": arguments.property_id,
+                }
+            return {
+                "found": True,
+                "property": _property_details(property_row),
+            }
+
+    return handler
+
+
+def _search_payload(
+    result: PropertySearchResult,
+    limit: int,
+) -> dict[str, Any]:
+    return {
+        "count": len(result.properties),
+        "limit": limit,
+        "resolved_area": _area_payload(result.resolved_area),
+        "properties": [
+            _property_summary(property_row) for property_row in result.properties
+        ],
+    }
+
+
+def _area_payload(resolution: AreaResolution | None) -> dict[str, Any] | None:
+    if resolution is None:
+        return None
+    return {
+        "raw": resolution.raw,
+        "area_id": resolution.area_id,
+        "canonical_name": resolution.canonical_name,
+        "matched_alias": resolution.matched_alias,
+    }
+
+
+def _property_summary(property_row: Property) -> dict[str, Any]:
+    return _json_safe(
+        {
+            "id": property_row.id,
+            "title": property_row.title,
+            "listing_type": property_row.listing_type,
+            "property_type": property_row.property_type,
+            "area": {
+                "id": property_row.area.id,
+                "name": property_row.area.name,
+            },
+            "price_etb": property_row.price_etb,
+            "price_period": property_row.price_period,
+            "bedrooms": property_row.bedrooms,
+            "bathrooms": property_row.bathrooms,
+            "size_sqm": property_row.size_sqm,
+            "furnished": property_row.furnished,
+            "status": property_row.status,
+        }
+    )
+
+
+def _property_details(property_row: Property) -> dict[str, Any]:
+    details = _property_summary(property_row)
+    details.update(
+        {
+            "address_text": property_row.address_text,
+            "amenities": property_row.amenities,
+            "description": property_row.description,
+            "is_synthetic": property_row.is_synthetic,
+            "created_at": property_row.created_at,
+            "updated_at": property_row.updated_at,
+        }
+    )
+    return _json_safe(details)
+
+
+def _json_safe(value: Any) -> Any:
+    """Recursively convert Decimal/date-like values to JSON-native values."""
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+    if isinstance(value, dict):
+        return {str(key): _json_safe(child) for key, child in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(child) for child in value]
+    return value

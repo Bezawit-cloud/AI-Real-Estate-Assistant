@@ -8,17 +8,24 @@ import httpx2
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types
+from pydantic import ValidationError
 
 # Importing the project config loads the repository .env into os.environ,
 # matching how the rest of the app reads configuration.
 from app import config as _project_config  # noqa: F401
 from app.llm.client import (
     LLMInvalidResponseError,
+    LLMMessage,
     LLMProviderError,
     LLMRequest,
     LLMResponse,
     LLMTimeoutError,
+    LLMToolCallMessage,
+    LLMToolResultMessage,
     LLMUsage,
+    ToolCall,
+    ToolDefinition,
+    ToolResult,
 )
 
 DEFAULT_MODEL = "gemini-3.8-flash"
@@ -57,20 +64,83 @@ def _gemini_response_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return wrapped
 
 
-def _build_contents(request: LLMRequest) -> list[types.Content]:
-    contents = [
-        types.Content(
-            role="user" if message.role == "user" else "model",
-            parts=[types.Part.from_text(text=message.content)],
+def _build_tools(tools: list[ToolDefinition]) -> list[types.Tool]:
+    """Convert provider-neutral definitions into Gemini declarations."""
+    return [
+        types.Tool(
+            function_declarations=[
+                types.FunctionDeclaration(
+                    name=tool.name,
+                    description=tool.description,
+                    parameters_json_schema=_sanitize_schema(
+                        tool.parameters_json_schema
+                    ),
+                )
+                for tool in tools
+            ]
         )
-        for message in request.history
     ]
-    contents.append(
-        types.Content(
-            role="user",
-            parts=[types.Part.from_text(text=request.user_message)],
-        )
+
+
+def _to_function_call(call: ToolCall) -> types.FunctionCall:
+    return types.FunctionCall(
+        id=call.id,
+        name=call.name,
+        args=call.arguments,
     )
+
+
+def _to_function_response(result: ToolResult) -> types.FunctionResponse:
+    return types.FunctionResponse(
+        id=result.call_id,
+        name=result.name,
+        response=result.result,
+    )
+
+
+def _build_contents(request: LLMRequest) -> list[types.Content]:
+    contents: list[types.Content] = []
+
+    for message in request.history:
+        if isinstance(message, LLMMessage):
+            contents.append(
+                types.Content(
+                    role="user" if message.role == "user" else "model",
+                    parts=[types.Part.from_text(text=message.content)],
+                )
+            )
+        elif isinstance(message, LLMToolCallMessage):
+            contents.append(
+                types.Content(
+                    role="model",
+                    parts=[
+                        types.Part(function_call=_to_function_call(call))
+                        for call in message.tool_calls
+                    ],
+                )
+            )
+        elif isinstance(message, LLMToolResultMessage):
+            contents.append(
+                types.Content(
+                    role="user",
+                    parts=[
+                        types.Part(function_response=_to_function_response(result))
+                        for result in message.tool_results
+                    ],
+                )
+            )
+        else:
+            raise ValueError(
+                f"Unsupported history message type: {type(message).__name__}"
+            )
+
+    if request.user_message is not None:
+        contents.append(
+            types.Content(
+                role="user",
+                parts=[types.Part.from_text(text=request.user_message)],
+            )
+        )
     return contents
 
 
@@ -81,6 +151,12 @@ def _build_config(request: LLMRequest) -> types.GenerateContentConfig:
             timeout=max(1, int(request.timeout_seconds * 1000))
         ),
     }
+    if request.tools:
+        config["tools"] = _build_tools(request.tools)
+        # Our backend owns tool execution and permission checks.
+        config["automatic_function_calling"] = (
+            types.AutomaticFunctionCallingConfig(disable=True)
+        )
     if request.response_schema is not None:
         config["response_mime_type"] = "application/json"
         config["response_json_schema"] = _gemini_response_schema(
@@ -130,8 +206,25 @@ class GeminiLLMClient:
 
     def _to_response(self, response: Any, *, structured: bool) -> LLMResponse:
         text = getattr(response, "text", None)
+        if text is not None and not isinstance(text, str):
+            raise LLMInvalidResponseError("Gemini returned non-text content")
+
+        tool_calls = _extract_tool_calls(response)
+        if structured and tool_calls:
+            raise LLMInvalidResponseError(
+                "Gemini returned tool calls for a structured request"
+            )
+
+        if tool_calls:
+            return LLMResponse(
+                content=text or "",
+                model=getattr(response, "model_version", None) or self._model,
+                usage=_usage(response),
+                tool_calls=tool_calls,
+            )
+
         if not isinstance(text, str) or not text.strip():
-            raise LLMInvalidResponseError("Gemini returned no text")
+            raise LLMInvalidResponseError("Gemini returned no text or tool calls")
 
         if not structured:
             return LLMResponse(
@@ -157,6 +250,39 @@ class GeminiLLMClient:
             model=getattr(response, "model_version", None) or self._model,
             usage=_usage(response),
         )
+
+
+def _extract_tool_calls(response: Any) -> list[ToolCall]:
+    raw_calls = getattr(response, "function_calls", None)
+    if raw_calls is None:
+        return []
+    if not isinstance(raw_calls, list):
+        raise LLMInvalidResponseError("Gemini returned malformed function calls")
+
+    calls: list[ToolCall] = []
+    for index, raw_call in enumerate(raw_calls, start=1):
+        arguments = getattr(raw_call, "args", None)
+        if arguments is None:
+            arguments = {}
+        if not isinstance(arguments, dict):
+            raise LLMInvalidResponseError(
+                "Gemini function call arguments were not an object"
+            )
+
+        try:
+            calls.append(
+                ToolCall(
+                    id=getattr(raw_call, "id", None) or f"call-{index}",
+                    name=getattr(raw_call, "name", None),
+                    arguments=arguments,
+                )
+            )
+        except ValidationError as exc:
+            raise LLMInvalidResponseError(
+                "Gemini returned an invalid function call"
+            ) from exc
+
+    return calls
 
 
 def _usage(response: Any) -> LLMUsage | None:

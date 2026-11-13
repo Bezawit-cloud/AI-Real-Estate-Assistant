@@ -141,3 +141,12 @@ def search_properties(
         properties=tuple(session.scalars(statement).all()),
         resolved_area=resolved_area,
     )
+
+
+def get_property_by_id(session: Session, property_id: int) -> Property | None:
+    """Return one property with its area loaded, or ``None`` if missing."""
+    return session.scalar(
+        select(Property)
+        .options(joinedload(Property.area))
+        .where(Property.id == property_id)
+    )

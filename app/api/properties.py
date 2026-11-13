@@ -4,11 +4,14 @@ from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session
 
 from app.db.models import Property
-from app.db.search import PropertySearchFilters, search_properties
+from app.db.search import (
+    PropertySearchFilters,
+    get_property_by_id,
+    search_properties,
+)
 from app.db.session import get_db
 
 router = APIRouter(prefix="/properties", tags=["properties"])
@@ -89,11 +92,7 @@ def get_property(
     property_id: Annotated[int, Path(gt=0)],
     session: SessionDep,
 ) -> Property:
-    property_row = session.scalar(
-        select(Property)
-        .options(joinedload(Property.area))
-        .where(Property.id == property_id)
-    )
+    property_row = get_property_by_id(session, property_id)
     if property_row is None:
         raise HTTPException(status_code=404, detail="Property not found")
     return property_row

@@ -3,6 +3,7 @@ from sqlalchemy import (
     CheckConstraint,
     Numeric,
     SmallInteger,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.dialects.postgresql import JSONB
@@ -11,12 +12,28 @@ from sqlalchemy.orm import configure_mappers
 from app.db.models import Base
 
 
-def test_models_register_exactly_the_three_tables():
-    assert set(Base.metadata.tables) == {"areas", "area_aliases", "properties"}
+def test_models_register_core_and_action_tables():
+    assert set(Base.metadata.tables) == {
+        "areas",
+        "area_aliases",
+        "properties",
+        "consent_records",
+        "leads",
+        "viewing_requests",
+        "handoffs",
+        "conversations",
+        "conversation_messages",
+        "turn_traces",
+    }
 
 
 def test_primary_keys_are_bigint_identity():
     for table in Base.metadata.tables.values():
+        if table.name == "conversations":
+            assert isinstance(table.c.id.type, Text)
+            assert table.c.id.primary_key
+            continue
+
         id_column = table.c.id
         assert isinstance(id_column.type, BigInteger)
         assert id_column.primary_key
