@@ -9,7 +9,12 @@ from app.llm.client import (
     LLMRequest,
     LLMResponse,
     LLMTimeoutError,
+    LLMToolCallMessage,
+    LLMToolResultMessage,
     LLMUsage,
+    ToolCall,
+    ToolDefinition,
+    ToolResult,
 )
 from app.llm.extraction import extract_requirements
 from app.llm.fake import FakeLLMClient
@@ -33,9 +38,14 @@ __all__ = [
     "LLMRequest",
     "LLMResponse",
     "LLMTimeoutError",
+    "LLMToolCallMessage",
+    "LLMToolResultMessage",
     "LLMUsage",
     "ListingType",
     "PropertyType",
     "Requirements",
+    "ToolCall",
+    "ToolDefinition",
+    "ToolResult",
     "extract_requirements",
 ]

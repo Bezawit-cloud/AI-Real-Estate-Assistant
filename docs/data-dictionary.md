@@ -299,8 +299,8 @@ The `area` query parameter has `min_length=1` and `max_length=200` validation.
 
 Alembic uses `alembic_version` to know which migration revision is applied. It
 is not an application table and has no foreign keys to the property tables. The
-current row contains `f62dc6bb2b45`, which corresponds to the migration that
-created `areas`, `area_aliases`, and `properties`.
+current row contains `a9b8c7d6e5f4`, the head that includes the action,
+conversation/trace, and conversation-bound consent tables.
 
 ## Defaults: database versus SQLAlchemy
 
@@ -335,3 +335,122 @@ SQLAlchemy generates the update.
 - `is_synthetic` is informational and is not constrained to `true`.
 - The current seed data has no parent/child area rows; hierarchy behavior is
   supported by the schema but not exercised by the current data.
+
+## Week 3 action tables
+
+Migration `c4a7e9b1d2f3` adds four tables for the first action tools:
+
+### `consent_records`
+
+Append-only consent audit rows:
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `conversation_id` | Optional foreign key to the conversation where consent was obtained |
+| `purpose` | Consent purpose, currently `lead_capture` |
+| `wording_shown` | The exact wording shown to the customer |
+| `granted` | Whether the customer granted consent |
+| `created_at` | Timestamp |
+
+Consent records are created by trusted application code. New records require a
+conversation ID. Legacy rows with `conversation_id = NULL` are retained but
+cannot authorize new leads.
+
+### `leads`
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `consent_id` | Required foreign key to a granted consent record |
+| `name` | Customer name |
+| `phone` / `email` | At least one is required |
+| `property_id` | Optional foreign key to `properties` |
+| `status` | `new`, `contacted`, `qualified`, `closed`, or `do_not_contact` |
+| `created_at` | Timestamp |
+
+`save_customer_lead` always writes `status = 'new'`. A lead cannot be inserted
+without a granted `lead_capture` consent record.
+
+### `viewing_requests`
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `property_id` | Required foreign key to `properties` |
+| `name` | Customer name |
+| `phone` / `email` | At least one is required |
+| `preferred_time_text` | Optional free-text customer preference |
+| `status` | Defaults to `requested`; tools never write `confirmed` |
+| `created_at` | Timestamp |
+
+The current tool does not parse a structured date/time because no such field
+exists in the schema. It records free text and always returns `requested`.
+Persisting viewing-request contact details requires trusted
+`contact_storage_authorized=True` context; lead-capture consent is not reused.
+
+### `handoffs`
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `reason` | `unanswerable`, `legal_or_financial_advice`, `complaint`, `explicit_human_request`, or `other` |
+| `note` | Optional free-text detail |
+| `customer_name`, `phone`, `email` | Optional customer details |
+| `property_id` | Optional foreign key to `properties` |
+| `status` | Defaults to `open`; tools never mark a human as having responded |
+| `created_at` | Timestamp |
+
+Persisting handoff contact details requires trusted
+`contact_storage_authorized=True` context. Handoffs without contact details work
+without that authorization.
+
+## Conversation and trace tables
+
+Migrations `e8d9f0a1b2c3` and `f1a2b3c4d5e6` add persistent conversation history
+and per-turn tracing:
+
+### `conversations`
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Customer/conversation identifier (text primary key) |
+| `created_at` | Creation timestamp |
+| `updated_at` | Last SQLAlchemy update timestamp |
+
+### `conversation_messages`
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key and ordering key |
+| `conversation_id` | Foreign key to `conversations` |
+| `message_type` | `user`, `assistant`, `tool_call`, or `tool_result` |
+| `payload` | JSONB provider-neutral message payload |
+| `created_at` | Timestamp |
+
+Sensitive contact arguments inside persisted tool-call messages are redacted
+with `[redacted]`, including `preferred_time_text`. Property IDs, search filters,
+and tool results remain available for conversation continuity. User and assistant
+message text is retained because it is needed for continuity.
+
+### `turn_traces`
+
+| Column | Meaning |
+| --- | --- |
+| `id` | Primary key |
+| `trace_id` | Unique trace identifier |
+| `conversation_id` | Foreign key to `conversations` |
+| `user_message` / `assistant_response` | Turn text |
+| `model` | Provider model when reported |
+| `input_tokens` / `output_tokens` | Usage when reported |
+| `estimated_cost_usd` | Reserved for reliable pricing; currently `NULL` |
+| `latency_ms` | Total turn latency |
+| `outcome` | `running`, `completed`, `max_iterations`, `provider_error`, `invalid_response`, or `persistence_error` |
+| `tool_calls` / `tool_results` / `errors` | JSONB arrays for investigation |
+| `created_at` | Timestamp |
+
+Trace tool-call arguments are redacted for sensitive contact fields, including
+`preferred_time_text`. Trace `user_message` and `assistant_response` are
+best-effort redacted for phone numbers and email addresses; conversation history
+keeps the unredacted text needed for continuity. Token values and cost are never
+fabricated when the provider does not supply them.

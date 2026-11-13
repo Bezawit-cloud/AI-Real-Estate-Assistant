@@ -4,6 +4,7 @@ from types import SimpleNamespace
 import httpx2
 import pytest
 from google.genai import errors as genai_errors
+from google.genai import types
 from pydantic import TypeAdapter
 
 from app.llm import (
@@ -14,7 +15,12 @@ from app.llm import (
     LLMProviderError,
     LLMRequest,
     LLMTimeoutError,
+    LLMToolCallMessage,
+    LLMToolResultMessage,
     Requirements,
+    ToolCall,
+    ToolDefinition,
+    ToolResult,
 )
 from app.llm.gemini import GeminiLLMClient
 from app.llm.requirements import ExtractionResult
@@ -47,29 +53,34 @@ class FakeClient:
 
 def make_request(
     *,
-    history: list[LLMMessage] | None = None,
+    history: list[LLMMessage | LLMToolCallMessage | LLMToolResultMessage] | None = None,
     timeout_seconds: float = 30.0,
     response_schema: dict | None = SCHEMA,
+    tools: list[ToolDefinition] | None = None,
+    user_message: str | None = "I need a two-bedroom apartment for rent in Bole.",
 ) -> LLMRequest:
     return LLMRequest(
         system_prompt="System extraction instructions.",
-        user_message="I need a two-bedroom apartment for rent in Bole.",
+        user_message=user_message,
         history=history or [],
+        tools=tools or [],
         response_schema=response_schema,
         timeout_seconds=timeout_seconds,
     )
 
 
 def gemini_response(
-    text: str,
+    text: str | None,
     *,
     model_version: str | None = MODEL,
     usage_metadata=None,
+    function_calls=None,
 ):
     return SimpleNamespace(
         text=text,
         model_version=model_version,
         usage_metadata=usage_metadata,
+        function_calls=function_calls,
     )
 
 
@@ -280,6 +291,26 @@ def test_unstructured_response_is_returned_as_raw_text():
     assert result.content == "Plain answer, not JSON."
     assert fake.models.last_config.response_json_schema is None
     assert fake.models.last_config.response_mime_type is None
+    assert fake.models.last_config.tools is None
+    assert fake.models.last_config.automatic_function_calling is None
+
+
+def test_history_only_request_omits_the_final_user_message():
+    fake = FakeClient(response=gemini_response("Plain answer."))
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    adapter.complete(
+        make_request(
+            history=[LLMMessage(role="user", content="Previous message.")],
+            response_schema=None,
+            user_message=None,
+        )
+    )
+
+    contents = fake.models.last_contents
+    assert len(contents) == 1
+    assert contents[0].role == "user"
+    assert contents[0].parts[0].text == "Previous message."
 
 
 def test_missing_api_key_raises_provider_error(monkeypatch):
@@ -314,3 +345,231 @@ def test_model_is_configurable_through_environment(monkeypatch):
     adapter.complete(make_request())
 
     assert fake.models.last_model == "custom-gemini-model"
+
+
+def search_tool_definition() -> ToolDefinition:
+    return ToolDefinition(
+        name="search_properties",
+        description="Search the property inventory.",
+        parameters_json_schema={
+            "type": "object",
+            "properties": {
+                "area": {"type": "string"},
+                "max_price": {"type": "integer"},
+            },
+        },
+    )
+
+
+def test_function_call_only_response_is_returned():
+    fake = FakeClient(
+        response=gemini_response(
+            None,
+            function_calls=[
+                types.FunctionCall(
+                    id="call-1",
+                    name="search_properties",
+                    args={"area": "Bole"},
+                )
+            ],
+        )
+    )
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    result = adapter.complete(
+        make_request(response_schema=None, tools=[search_tool_definition()])
+    )
+
+    assert result.content == ""
+    assert result.tool_calls == [
+        ToolCall(
+            id="call-1",
+            name="search_properties",
+            arguments={"area": "Bole"},
+        )
+    ]
+
+
+def test_text_and_function_calls_are_returned_together():
+    fake = FakeClient(
+        response=gemini_response(
+            "I will search for that.",
+            function_calls=[
+                types.FunctionCall(
+                    id="call-1",
+                    name="search_properties",
+                    args={"area": "Bole"},
+                )
+            ],
+        )
+    )
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    result = adapter.complete(
+        make_request(response_schema=None, tools=[search_tool_definition()])
+    )
+
+    assert result.content == "I will search for that."
+    assert result.tool_calls[0].name == "search_properties"
+
+
+def test_tool_definitions_are_sent_and_auto_execution_is_disabled():
+    fake = FakeClient(response=gemini_response("Done."))
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    adapter.complete(
+        make_request(response_schema=None, tools=[search_tool_definition()])
+    )
+
+    config = fake.models.last_config
+    declaration = config.tools[0].function_declarations[0]
+
+    assert declaration.name == "search_properties"
+    assert declaration.description == "Search the property inventory."
+    assert declaration.parameters_json_schema == {
+        "type": "object",
+        "properties": {
+            "area": {"type": "string"},
+            "max_price": {"type": "integer"},
+        },
+    }
+    assert config.automatic_function_calling.disable is True
+
+
+def test_tool_call_and_result_history_is_translated():
+    history = [
+        LLMMessage(role="user", content="Find a place."),
+        LLMToolCallMessage(
+            tool_calls=[
+                ToolCall(
+                    id="call-1",
+                    name="search_properties",
+                    arguments={"area": "Bole"},
+                )
+            ]
+        ),
+        LLMToolResultMessage(
+            tool_results=[
+                ToolResult(
+                    call_id="call-1",
+                    name="search_properties",
+                    result={"count": 1},
+                )
+            ]
+        ),
+    ]
+    fake = FakeClient(response=gemini_response("Here is one result."))
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    adapter.complete(
+        make_request(
+            history=history,
+            response_schema=None,
+            tools=[search_tool_definition()],
+        )
+    )
+
+    contents = fake.models.last_contents
+    assert [content.role for content in contents] == [
+        "user",
+        "model",
+        "user",
+        "user",
+    ]
+    assert contents[0].parts[0].text == "Find a place."
+    assert contents[1].parts[0].function_call.id == "call-1"
+    assert contents[1].parts[0].function_call.name == "search_properties"
+    assert contents[1].parts[0].function_call.args == {"area": "Bole"}
+    assert contents[2].parts[0].function_response.id == "call-1"
+    assert contents[2].parts[0].function_response.name == "search_properties"
+    assert contents[2].parts[0].function_response.response == {"count": 1}
+    assert contents[3].parts[0].text == (
+        "I need a two-bedroom apartment for rent in Bole."
+    )
+
+
+def test_missing_function_call_ids_get_stable_fallback_ids():
+    fake = FakeClient(
+        response=gemini_response(
+            None,
+            function_calls=[
+                types.FunctionCall(
+                    name="search_properties",
+                    args={"area": "Bole"},
+                ),
+                types.FunctionCall(
+                    name="get_property",
+                    args={"property_id": 1},
+                ),
+            ],
+        )
+    )
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    result = adapter.complete(
+        make_request(response_schema=None, tools=[search_tool_definition()])
+    )
+
+    assert [call.id for call in result.tool_calls] == ["call-1", "call-2"]
+
+
+@pytest.mark.parametrize(
+    "raw_call",
+    [
+        SimpleNamespace(id="call-1", name="", args={}),
+        SimpleNamespace(
+            id="call-1",
+            name="search_properties",
+            args="not-a-dict",
+        ),
+    ],
+)
+def test_malformed_function_call_response_is_rejected(raw_call):
+    fake = FakeClient(
+        response=gemini_response(None, function_calls=[raw_call])
+    )
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    with pytest.raises(LLMInvalidResponseError, match="function call"):
+        adapter.complete(
+            make_request(response_schema=None, tools=[search_tool_definition()])
+        )
+
+
+def test_malformed_function_call_collection_is_rejected():
+    fake = FakeClient(
+        response=gemini_response(None, function_calls="not-a-list")
+    )
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    with pytest.raises(LLMInvalidResponseError, match="malformed function calls"):
+        adapter.complete(
+            make_request(response_schema=None, tools=[search_tool_definition()])
+        )
+
+
+def test_structured_request_rejects_tool_calls():
+    fake = FakeClient(
+        response=gemini_response(
+            None,
+            function_calls=[
+                types.FunctionCall(
+                    id="call-1",
+                    name="search_properties",
+                    args={"area": "Bole"},
+                )
+            ],
+        )
+    )
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    with pytest.raises(LLMInvalidResponseError, match="structured"):
+        adapter.complete(make_request(tools=[search_tool_definition()]))
+
+
+def test_empty_response_without_text_or_tool_calls_is_rejected():
+    fake = FakeClient(response=gemini_response(None))
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    with pytest.raises(LLMInvalidResponseError, match="no text or tool calls"):
+        adapter.complete(make_request(response_schema=None))

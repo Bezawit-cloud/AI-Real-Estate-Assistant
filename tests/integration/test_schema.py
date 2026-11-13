@@ -3,10 +3,32 @@ from sqlalchemy import inspect, text
 from app.db.engine import engine
 
 
-def test_three_domain_tables_exist():
+def test_core_and_action_tables_exist():
     tables = set(inspect(engine).get_table_names())
-    assert {"areas", "area_aliases", "properties"} <= tables
-    assert tables - {"alembic_version"} == {"areas", "area_aliases", "properties"}
+    assert {
+        "areas",
+        "area_aliases",
+        "properties",
+        "consent_records",
+        "leads",
+        "viewing_requests",
+        "handoffs",
+        "conversations",
+        "conversation_messages",
+        "turn_traces",
+    } <= tables
+    assert tables - {"alembic_version"} == {
+        "areas",
+        "area_aliases",
+        "properties",
+        "consent_records",
+        "leads",
+        "viewing_requests",
+        "handoffs",
+        "conversations",
+        "conversation_messages",
+        "turn_traces",
+    }
 
 
 def test_property_column_types_and_nullability():
@@ -114,3 +136,69 @@ def test_unique_alias_and_search_indexes_exist():
         ("properties", "ix_properties_area_listing_status_price")
     ]
     assert "(bedrooms)" in indexes[("properties", "ix_properties_bedrooms")]
+
+
+def test_action_tables_have_required_columns_constraints_and_foreign_keys():
+    inspector = inspect(engine)
+
+    consent_columns = {
+        column["name"]: column
+        for column in inspector.get_columns("consent_records")
+    }
+    assert "conversation_id" in consent_columns
+    assert consent_columns["conversation_id"]["nullable"] is True
+
+    lead_columns = {column["name"]: column for column in inspector.get_columns("leads")}
+    assert lead_columns["consent_id"]["nullable"] is False
+    assert lead_columns["property_id"]["nullable"] is True
+    assert lead_columns["status"]["default"] == "'new'::text"
+
+    viewing_columns = {
+        column["name"]: column
+        for column in inspector.get_columns("viewing_requests")
+    }
+    assert viewing_columns["property_id"]["nullable"] is False
+    assert viewing_columns["status"]["default"] == "'requested'::text"
+
+    handoff_columns = {
+        column["name"]: column for column in inspector.get_columns("handoffs")
+    }
+    assert handoff_columns["status"]["default"] == "'open'::text"
+
+    with engine.connect() as connection:
+        foreign_keys = connection.execute(
+            text(
+                """
+                SELECT conrelid::regclass::text, conname, confdeltype
+                FROM pg_constraint
+                WHERE contype = 'f'
+                  AND conrelid::regclass::text IN
+                      ('consent_records', 'leads', 'viewing_requests', 'handoffs')
+                """
+            )
+        ).all()
+        checks = connection.execute(
+            text(
+                """
+                SELECT conrelid::regclass::text, conname
+                FROM pg_constraint
+                WHERE contype = 'c'
+                  AND conrelid::regclass::text IN
+                      ('consent_records', 'leads', 'viewing_requests', 'handoffs')
+                """
+            )
+        ).all()
+
+    fk_map = {(table, name): delete_type for table, name, delete_type in foreign_keys}
+    assert fk_map[("consent_records", "fk_consent_records_conversation_id_conversations")] == "r"
+    assert fk_map[("leads", "fk_leads_consent_id_consent_records")] == "r"
+    assert fk_map[("leads", "fk_leads_property_id_properties")] == "r"
+    assert fk_map[("viewing_requests", "fk_viewing_requests_property_id_properties")] == "r"
+    assert fk_map[("handoffs", "fk_handoffs_property_id_properties")] == "r"
+
+    check_names = {(table, name) for table, name in checks}
+    assert ("leads", "ck_leads_contact_required") in check_names
+    assert ("leads", "ck_leads_status_valid") in check_names
+    assert ("viewing_requests", "ck_viewing_requests_status_valid") in check_names
+    assert ("handoffs", "ck_handoffs_status_valid") in check_names
+    assert ("consent_records", "ck_consent_records_purpose_not_blank") in check_names
