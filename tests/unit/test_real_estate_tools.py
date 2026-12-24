@@ -198,3 +198,110 @@ def test_invalid_property_ids_are_rejected_before_opening_a_session(arguments):
     )
 
     assert result.result["error"]["code"] == "invalid_arguments"
+
+
+def test_structured_search_payload_exposes_explicit_outcome_metadata():
+    from app.agent.real_estate_tools import _search_payload
+    from app.db.search import PropertySearchResult
+    from app.retrieval.contracts import (
+        INSUFFICIENT_EVIDENCE,
+        MATCH,
+        NO_MATCH,
+    )
+
+    insufficient = PropertySearchResult(
+        properties=(),
+        resolved_area=None,
+        match_status=INSUFFICIENT_EVIDENCE,
+        no_match_reason="no_structured_criteria",
+        message="No structured search criteria were supplied.",
+        applied_filters={},
+    )
+    payload = _search_payload(insufficient, 20)
+
+    assert payload["match_status"] == INSUFFICIENT_EVIDENCE
+    assert payload["no_match_reason"] == "no_structured_criteria"
+    assert payload["message"] == "No structured search criteria were supplied."
+    assert payload["applied_filters"] == {}
+    assert payload["count"] == 0
+    assert payload["properties"] == []
+    assert payload["alternatives"] == []
+
+    matched = PropertySearchResult(
+        properties=(sample_property(),),
+        resolved_area=None,
+        match_status=MATCH,
+    )
+    matched_payload = _search_payload(matched, 20)
+    assert matched_payload["match_status"] == MATCH
+    assert matched_payload["count"] == 1
+    assert matched_payload["properties"][0]["id"] == 7
+
+    no_match = PropertySearchResult(
+        properties=(),
+        resolved_area=None,
+        match_status=NO_MATCH,
+        no_match_reason="strict_filters_no_match",
+        message="No listings match all requested criteria.",
+        applied_filters={"area": "Bole"},
+    )
+    no_match_payload = _search_payload(no_match, 20)
+    assert no_match_payload["match_status"] == NO_MATCH
+    assert no_match_payload["count"] == 0
+    assert no_match_payload["properties"] == []
+
+
+def test_search_payload_keeps_alternatives_separate_from_matches_and_count():
+    from app.agent.real_estate_tools import _search_payload
+    from app.db.search import PropertyAlternative, PropertySearchResult
+    from app.retrieval.contracts import NO_MATCH
+
+    alternative = PropertyAlternative(
+        property=sample_property(),
+        relaxed_filter="max_price",
+        unmet_requirements=("max_price",),
+        explanation=(
+            "Alternative — does not satisfy max_price: listing price is "
+            "55000 ETB, above the requested maximum of 50000 ETB."
+        ),
+    )
+    result = PropertySearchResult(
+        properties=(),
+        resolved_area=None,
+        match_status=NO_MATCH,
+        no_match_reason="strict_filters_no_match",
+        message="No listings match all requested criteria.",
+        applied_filters={"max_price": 50000},
+        alternatives=(alternative,),
+    )
+
+    payload = _search_payload(result, 20)
+
+    assert payload["match_status"] == NO_MATCH
+    assert payload["properties"] == []
+    assert payload["count"] == 0
+    assert len(payload["alternatives"]) == 1
+    alternative_payload = payload["alternatives"][0]
+    assert alternative_payload["is_match"] is False
+    assert alternative_payload["relaxed_filter"] == "max_price"
+    assert alternative_payload["unmet_requirements"] == ["max_price"]
+    assert alternative_payload["property"]["id"] == 7
+    json.dumps(payload)
+
+
+def test_unfiltered_agent_search_returns_insufficient_evidence_without_rows():
+    from app.db.search import PropertySearchFilters, search_properties
+    from app.retrieval.contracts import INSUFFICIENT_EVIDENCE
+
+    result = search_properties(
+        object(),
+        PropertySearchFilters(limit=5),
+        require_criteria=True,
+        include_alternatives=True,
+    )
+
+    assert result.match_status == INSUFFICIENT_EVIDENCE
+    assert result.no_match_reason == "no_structured_criteria"
+    assert result.properties == ()
+    assert result.alternatives == ()
+    assert result.message

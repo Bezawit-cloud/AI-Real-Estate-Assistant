@@ -18,6 +18,7 @@ from app.db.conversations import (
     finish_turn_trace,
     load_messages,
 )
+from app.grounding import ClaimResult, GroundingResult, check_grounding
 from app.llm.client import (
     LLMClient,
     LLMError,
@@ -29,7 +30,7 @@ from app.llm.client import (
     ToolCall,
     ToolResult,
 )
-from app.util.redaction import redact_tool_arguments
+from app.util.redaction import redact_text, redact_tool_arguments
 
 SessionFactory = Callable[[], Session]
 
@@ -43,6 +44,15 @@ leads, create viewing requests, and hand off to a human.
 Rules:
 - Property facts, prices, availability, and details must come from tool results
   or trusted database data. Never invent properties or facts.
+- Present properties as matching results only when the search tool returns
+  match_status "match". Never relax or drop an exact customer requirement.
+- When match_status is "no_match", say that no listings match all requested
+  criteria. When match_status is "insufficient_evidence", say the available
+  listing data cannot verify the requirement; do not claim that no matching
+  properties exist.
+- Entries in an "alternatives" field are not matches. Mention them only as
+  clearly labeled alternatives and state the unmet requirement from the tool
+  result.
 - Never claim a viewing is confirmed. The viewing tool only creates a request.
 - Never claim a human agent has responded. The handoff tool only records an open
   request for assistance.
@@ -71,6 +81,11 @@ _SAFE_REPLIES = {
     ),
     "persistence_error": (
         "I’m having trouble saving this conversation. Please try again shortly."
+    ),
+    "grounding_violation": (
+        "I couldn’t verify one or more property details in that answer, so I "
+        "won’t repeat them. Please ask me to check the listing again or request "
+        "a human agent."
     ),
 }
 
@@ -242,7 +257,17 @@ def run_agent(
             continue
 
         if response.content.strip():
-            reply = response.content
+            candidate_reply = response.content
+            grounded, grounding_record = _evaluate_grounding(
+                candidate_reply,
+                tool_results_trace,
+            )
+            errors.append(grounding_record)
+            reply = (
+                candidate_reply
+                if grounded
+                else _SAFE_REPLIES["grounding_violation"]
+            )
             assistant_message = LLMMessage(
                 role="assistant",
                 content=reply,
@@ -379,6 +404,93 @@ def _record_tool_error(result: ToolResult, errors: list[dict[str, Any]]) -> None
             "message": error.get("message", "Tool execution failed."),
         }
     )
+
+
+def _successful_current_turn_tool_results(
+    tool_results: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Return only successful results accumulated during this turn."""
+    return [
+        item
+        for item in tool_results
+        if isinstance(item.get("result"), dict)
+        and item["result"].get("status") == "ok"
+    ]
+
+
+def _evaluate_grounding(
+    reply: str,
+    tool_results: list[dict[str, Any]],
+) -> tuple[bool, dict[str, Any]]:
+    """Check the candidate reply and build its trace audit record."""
+    successful_results = _successful_current_turn_tool_results(tool_results)
+    try:
+        grounding_result = check_grounding(reply, successful_results)
+    except Exception:
+        return False, {
+            "code": "grounding",
+            "status": "error",
+            "grounded": False,
+            "message": "Grounding verification failed; a safe fallback was used.",
+            "claim_count": 0,
+            "supported_count": 0,
+            "contradicted_count": 0,
+            "unsupported_count": 0,
+            "violations": [],
+        }
+
+    grounded = grounding_result.is_grounded
+    record = _grounding_trace_record(grounding_result)
+    return grounded, record
+
+
+def _grounding_trace_record(result: GroundingResult) -> dict[str, Any]:
+    return {
+        "code": "grounding",
+        "status": "passed" if result.is_grounded else "blocked",
+        "grounded": result.is_grounded,
+        "message": (
+            "Grounding check passed."
+            if result.is_grounded
+            else "Grounding check blocked an unverified reply."
+        ),
+        "claim_count": len(result.claims),
+        "supported_count": len(result.supported),
+        "contradicted_count": len(result.contradicted),
+        "unsupported_count": len(result.unsupported),
+        "violations": [
+            _trace_grounding_violation(violation)
+            for violation in result.violations
+        ],
+    }
+
+
+def _trace_grounding_violation(claim: ClaimResult) -> dict[str, Any]:
+    return {
+        "claim": redact_text(claim.claim),
+        "field": claim.field,
+        "status": claim.status,
+        "property_id": claim.property_id,
+        "claimed_value": _trace_safe_value(claim.claimed_value),
+        "evidence": _trace_safe_value(claim.evidence),
+        "reason": claim.reason,
+    }
+
+
+def _trace_safe_value(value: Any) -> Any:
+    """Convert checker values into JSON-safe, redacted trace values."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    if isinstance(value, str):
+        return redact_text(value)
+    if isinstance(value, (list, tuple)):
+        return [_trace_safe_value(item) for item in value]
+    if isinstance(value, dict):
+        return {
+            str(key): _trace_safe_value(item)
+            for key, item in value.items()
+        }
+    return redact_text(str(value))
 
 
 def _finish_trace(

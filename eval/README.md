@@ -1,5 +1,41 @@
 # Search evaluation cases
 
+## Week 4 evaluation assets
+
+- `eval/cases/grounding.jsonl` — 38 labeled deterministic grounding cases with
+  reply, current-turn tool results, expected `grounded` value and violation
+  signature, and rationale.
+- `eval/cases/retrieval.jsonl` — 42 labeled retrieval queries (24 dev, 18
+  held-out): 30 valid-match, 7 genuine no-match/near-match, and 5
+  insufficient-evidence cases. Coverage includes structured filters, descriptive
+  amenities, descriptions, mixed filters/descriptions, strict no-match
+  constraints, near matches, and unverifiable descriptive requirements. Each
+  row has `sql_filters`, `relevant_ids`, `expected_behavior`, and `why`.
+- `eval/reports/grounding.md` — generated deterministic grounding report.
+- `eval/reports/retrieval.md` — live Gemini embedding comparison with in-memory
+  cosine ranking, evidence gating, dev-calibrated thresholds, before/after
+  metrics, and abstention metrics; not a pgvector benchmark.
+- `eval/reports/retrieval-local.md` — deterministic hashed-TF-IDF fallback for
+  offline reproduction.
+- `docs/decisions/rag-retrieval-decision.md` — evidence-backed Week 4
+  SQL/semantic/pgvector decision note, including no-match and
+  insufficient-evidence behavior.
+
+Run from the repository root:
+
+```bash
+uv run python -m app.grounding.evaluation --output eval/reports/grounding.md
+uv run python -m app.retrieval.evaluation \
+  --embeddings local --output eval/reports/retrieval-local.md
+uv run python -m app.retrieval.evaluation \
+  --embeddings gemini --live --output eval/reports/retrieval.md
+```
+
+The retrieval runner reads seeded properties using a read-only session and
+never creates migrations or writes database rows.
+
+## Search evaluation cases
+
 `eval/cases/search.jsonl` contains 15 direct API search cases for
 `GET /properties`. They follow the project's case conventions from
 `docs/project-plan.md` (`id`, `category`, `input`, `expected`, `held_out`) and
