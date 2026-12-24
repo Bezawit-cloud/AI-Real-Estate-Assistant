@@ -83,6 +83,7 @@ def list_properties(
             limit=limit,
             offset=offset,
         ),
+        require_criteria=False,
     )
     return list(result.properties)
 

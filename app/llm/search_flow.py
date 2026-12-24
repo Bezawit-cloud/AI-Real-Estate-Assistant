@@ -15,6 +15,7 @@ from app.db.search import (
 from app.llm.client import LLMClient
 from app.llm.extraction import extract_requirements
 from app.llm.requirements import Clarification, Requirements
+from app.retrieval.contracts import MatchStatus
 
 
 @dataclass(frozen=True)
@@ -24,6 +25,9 @@ class MessageSearchResult:
     requirements: Requirements | Clarification
     resolved_area: AreaResolution | None
     properties: tuple[Property, ...]
+    match_status: MatchStatus | None = None
+    no_match_reason: str | None = None
+    message: str | None = None
 
     @property
     def clarification(self) -> Clarification | None:
@@ -69,9 +73,13 @@ def search_from_message(
             bedrooms=extracted.bedrooms,
             limit=limit,
         ),
+        require_criteria=True,
     )
     return MessageSearchResult(
         requirements=extracted,
         resolved_area=result.resolved_area,
         properties=result.properties,
+        match_status=result.match_status,
+        no_match_reason=result.no_match_reason,
+        message=result.message,
     )

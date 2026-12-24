@@ -446,11 +446,13 @@ message text is retained because it is needed for continuity.
 | `estimated_cost_usd` | Reserved for reliable pricing; currently `NULL` |
 | `latency_ms` | Total turn latency |
 | `outcome` | `running`, `completed`, `max_iterations`, `provider_error`, `invalid_response`, or `persistence_error` |
-| `tool_calls` / `tool_results` / `errors` | JSONB arrays for investigation |
+| `tool_calls` / `tool_results` / `errors` | JSONB arrays for investigation. `errors` also stores the runtime grounding audit entry (`code: "grounding"`) with grounded status, counts, and redacted violation details. |
 | `created_at` | Timestamp |
 
 Trace tool-call arguments are redacted for sensitive contact fields, including
 `preferred_time_text`. Trace `user_message` and `assistant_response` are
 best-effort redacted for phone numbers and email addresses; conversation history
 keeps the unredacted text needed for continuity. Token values and cost are never
-fabricated when the provider does not supply them.
+fabricated when the provider does not supply them. When grounding blocks a
+candidate reply, the safe fallback is what is persisted as the assistant message
+and trace response; the grounding audit preserves structured violation details.

@@ -122,7 +122,11 @@ run_agent()
     ▼
 Gemini with authorized tool definitions
     │
-    ├── final text ──────────────────────────► persist assistant reply
+    ├── final text ──────────────────────────► grounding check
+    │                                              │
+    │                                  passed ─────┴──── blocked → safe fallback
+    │                                              ▼
+    │                                      persist assistant reply
     │
     └── tool call(s)
             │
@@ -145,7 +149,10 @@ Gemini with authorized tool definitions
 ```
 
 The model never executes SQL or Python directly. Tool errors are returned to
-Gemini as structured results so it can recover or explain the problem. Provider
+Gemini as structured results so it can recover or explain the problem. Final
+replies are checked by the deterministic grounding checker against successful
+tool results from the current turn only; unverified property claims are replaced
+with a safe fallback rather than returned or persisted to history. Provider
 failures, empty responses, and iteration exhaustion produce safe customer replies
 and a failed-turn trace.
 
@@ -162,7 +169,8 @@ and a failed-turn trace.
 | `app/db/search.py` | Reusable `resolve_area()` and `search_properties()` query helpers. |
 | `app/api/properties.py` | `GET /properties` and `GET /properties/{id}`; uses the shared search helper. |
 | `app/llm/evaluation.py` | JSONL loader, scoring, failure categories, Markdown reports, and the guarded live CLI. |
-| `app/agent/runtime.py` | Bounded model → tool → model loop, safe fallbacks, history loading, and trace completion. |
+| `app/agent/runtime.py` | Bounded model → tool → model loop, grounding checks, safe fallbacks, history loading, and trace completion. |
+| `app/grounding/checker.py` | Deterministic claim verification against successful current-turn tool results. |
 | `app/agent/tools.py` | `RegisteredTool`, `ToolRegistry`, permission allow-list, argument validation, safe errors, and trusted `ToolContext`. |
 | `app/agent/real_estate_tools.py` | Read-only property search/detail tools and JSON-safe serializers. |
 | `app/agent/action_tools.py` | Consented lead, viewing-request, and handoff tools. |
@@ -263,6 +271,24 @@ The live run was **blocked** by a provider HTTP 504 before any tool call. The
 report therefore contains no actual model tool-selection accuracy; it must not
 be interpreted as a model-quality result.
 
+## Week 4 grounding and retrieval evaluation
+
+- `app/grounding/checker.py` deterministically verifies property claims against
+  successful tool results from the current turn; report:
+  [eval/reports/grounding.md](eval/reports/grounding.md) (`38/38` passed).
+- `app/retrieval/` contains the SQL vs. semantic vs. hybrid experiment,
+  evidence-gated relevance policy, dev-only threshold calibration, and explicit
+  `match` / `no_match` / `insufficient_evidence` outcomes. Reports:
+  [eval/reports/retrieval.md](eval/reports/retrieval.md) (live Gemini) and
+  [eval/reports/retrieval-local.md](eval/reports/retrieval-local.md) (offline
+  local fallback).
+- Decision: keep SQL as the production retrieval path and hybrid retrieval
+  experimental/disabled by default. Exact constraints are mandatory;
+  descriptive requirements that listing data cannot verify return
+  `insufficient_evidence` instead of arbitrary matches or a false no-match
+  claim. Details:
+  [docs/decisions/rag-retrieval-decision.md](docs/decisions/rag-retrieval-decision.md).
+
 ## Database integration
 
 - Area resolution is owned by `app/db/search.py`.
@@ -285,7 +311,9 @@ be interpreted as a model-quality result.
   `contact_storage_authorized` context; lead-capture consent is not reused for
   those purposes.
 - Conversation messages are isolated by `conversation_id`; traces record model,
-  tokens, latency, tool events, errors, and outcome.
+  tokens, latency, tool events, errors, grounding results/violations, and outcome.
+- Runtime grounding uses only successful tool results from the current turn;
+  previous conversation turns are never current-turn evidence.
 - Sensitive contact arguments in persisted tool calls and traces are redacted,
   including `preferred_time_text`. Trace user/assistant text is best-effort
   redacted for phone numbers and email addresses.

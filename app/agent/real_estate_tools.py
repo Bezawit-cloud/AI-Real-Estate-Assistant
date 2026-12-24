@@ -20,6 +20,7 @@ from app.db.search import (
     search_properties,
 )
 from app.llm.requirements import ListingType, PropertyType
+from app.retrieval.contracts import MATCH
 
 SessionFactory = Callable[[], Session]
 
@@ -74,9 +75,12 @@ def build_property_tools(
         RegisteredTool(
             name=SEARCH_PROPERTIES_TOOL,
             description=(
-                "Search the property inventory using optional listing type, "
+                "Search the property inventory using exact listing type, "
                 "property type, area, budget, and bedroom filters. Returns "
-                "compact property summaries."
+                "compact matching property summaries plus an explicit "
+                "match_status. When no structured criteria are supplied it "
+                "returns insufficient_evidence instead of arbitrary rows; "
+                "alternatives are separate and are never matches."
             ),
             arguments_model=SearchPropertiesArgs,
             handler=_make_search_handler(factory),
@@ -133,6 +137,8 @@ def _make_search_handler(session_factory: SessionFactory):
                     bedrooms=arguments.bedrooms,
                     limit=arguments.limit,
                 ),
+                require_criteria=True,
+                include_alternatives=True,
             )
             return _search_payload(result, arguments.limit)
 
@@ -163,12 +169,30 @@ def _search_payload(
     result: PropertySearchResult,
     limit: int,
 ) -> dict[str, Any]:
+    is_match = result.match_status == MATCH
+    properties = (
+        [_property_summary(property_row) for property_row in result.properties]
+        if is_match
+        else []
+    )
     return {
-        "count": len(result.properties),
+        "match_status": result.match_status,
+        "no_match_reason": result.no_match_reason,
+        "message": result.message,
+        "applied_filters": dict(result.applied_filters),
+        "count": len(properties),
         "limit": limit,
         "resolved_area": _area_payload(result.resolved_area),
-        "properties": [
-            _property_summary(property_row) for property_row in result.properties
+        "properties": properties,
+        "alternatives": [
+            {
+                "is_match": False,
+                "relaxed_filter": alternative.relaxed_filter,
+                "unmet_requirements": list(alternative.unmet_requirements),
+                "explanation": alternative.explanation,
+                "property": _property_summary(alternative.property),
+            }
+            for alternative in result.alternatives
         ],
     }
 
