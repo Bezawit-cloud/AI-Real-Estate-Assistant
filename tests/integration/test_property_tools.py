@@ -60,7 +60,7 @@ def test_search_tool_returns_database_backed_summaries(session):
     json.dumps(result.result)
 
 
-def test_search_tool_supports_optional_filters_and_limit(session):
+def test_search_tool_requires_structured_criteria():
     registry = build_property_tool_registry(session_factory=session_factory)
 
     result = registry.execute(
@@ -71,11 +71,39 @@ def test_search_tool_supports_optional_filters_and_limit(session):
         )
     )
 
+    assert result.result["status"] == "ok"
     data = result.result["data"]
+    assert data["match_status"] == "insufficient_evidence"
+    assert data["no_match_reason"] == "no_structured_criteria"
+    assert data["applied_filters"] == {}
+    assert data["count"] == 0
+    assert data["limit"] == 5
+    assert data["resolved_area"] is None
+    assert data["properties"] == []
+    assert data["alternatives"] == []
+    json.dumps(result.result)
+
+
+def test_search_tool_supports_a_single_filter_and_limit():
+    registry = build_property_tool_registry(session_factory=session_factory)
+
+    result = registry.execute(
+        ToolCall(
+            id="call-1",
+            name=SEARCH_PROPERTIES_TOOL,
+            arguments={"listing_type": "rent", "limit": 5},
+        )
+    )
+
+    data = result.result["data"]
+    assert data["match_status"] == "match"
     assert data["count"] == 5
     assert data["limit"] == 5
     assert data["resolved_area"] is None
     assert len(data["properties"]) == 5
+    assert all(
+        item["listing_type"] == "rent" for item in data["properties"]
+    )
     json.dumps(result.result)
 
 
@@ -103,12 +131,14 @@ def test_search_tool_applies_the_requested_limit():
         ToolCall(
             id="call-1",
             name=SEARCH_PROPERTIES_TOOL,
-            arguments={"limit": 1},
+            arguments={"listing_type": "rent", "limit": 1},
         )
     )
 
     data = result.result["data"]
+    assert data["match_status"] == "match"
     assert data["count"] == 1
+    assert data["limit"] == 1
     assert len(data["properties"]) == 1
 
 

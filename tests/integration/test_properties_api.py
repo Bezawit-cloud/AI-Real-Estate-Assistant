@@ -62,6 +62,8 @@ def test_list_returns_all_seeded_properties_in_id_order(session):
         ({"listing_type": "rent"}, Property.listing_type == "rent"),
         ({"property_type": "house"}, Property.property_type == "house"),
         ({"bedrooms": 2}, Property.bedrooms == 2),
+        ({"furnished": "true"}, Property.furnished.is_(True)),
+        ({"furnished": "false"}, Property.furnished.is_(False)),
         ({"status": "reserved"}, Property.status == "reserved"),
         ({"min_price": 10_000_000}, Property.price_etb >= 10_000_000),
         ({"max_price": 100_000}, Property.price_etb <= 100_000),

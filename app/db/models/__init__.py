@@ -8,6 +8,7 @@ from app.db.models.conversation import (
     ConversationMessage,
     TurnTrace,
 )
+from app.db.models.preferences import CustomerPreference
 from app.db.models.property import Property
 
 __all__ = [
@@ -17,6 +18,7 @@ __all__ = [
     "ConsentRecord",
     "Conversation",
     "ConversationMessage",
+    "CustomerPreference",
     "Handoff",
     "Lead",
     "Property",

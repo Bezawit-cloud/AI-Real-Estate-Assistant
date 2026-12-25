@@ -24,6 +24,7 @@ from app.llm.client import (
     ToolResult,
 )
 from app.llm.fake import FakeLLMClient
+from app.preferences import PreferenceValues
 
 
 P346_SUMMARY = {
@@ -85,6 +86,8 @@ class _RuntimeRecorder:
         self.appended: list = []
         self.created: dict | None = None
         self.finished: dict | None = None
+        self.preferences = PreferenceValues()
+        self.saved_preferences: list[dict] = []
 
 
 @pytest.fixture()
@@ -109,10 +112,30 @@ def runtime_state(monkeypatch):
         state.finished = {"trace_id": trace_id, **kwargs}
         return None
 
+    def fake_load_preferences(session, conversation_id):
+        return state.preferences
+
+    def fake_save_preferences(session, conversation_id, changes):
+        state.saved_preferences.append(dict(changes))
+        state.preferences = PreferenceValues(
+            **{**state.preferences.as_dict(), **changes}
+        )
+        return state.preferences
+
+    def fake_get_latest_consent(session, *, conversation_id, purpose):
+        return None
+
     monkeypatch.setattr(runtime, "load_messages", fake_load_messages)
     monkeypatch.setattr(runtime, "append_message", fake_append_message)
     monkeypatch.setattr(runtime, "create_turn_trace", fake_create_turn_trace)
     monkeypatch.setattr(runtime, "finish_turn_trace", fake_finish_turn_trace)
+    monkeypatch.setattr(runtime, "load_preferences", fake_load_preferences)
+    monkeypatch.setattr(runtime, "save_preferences", fake_save_preferences)
+    monkeypatch.setattr(
+        runtime,
+        "get_latest_consent",
+        fake_get_latest_consent,
+    )
     return state
 
 

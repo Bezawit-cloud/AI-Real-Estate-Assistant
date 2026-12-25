@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy.orm import Session
@@ -16,15 +16,28 @@ from app.agent.tools import (
     ToolRegistry,
 )
 from app.db.actions import (
-    LEAD_CAPTURE_PURPOSE,
     ConsentRequiredError,
+    DoNotContactError,
+    DuplicateLeadError,
+    PropertyNotFoundError,
     create_handoff,
     create_lead,
     create_viewing_request,
+    find_do_not_contact_lead,
     find_duplicate_lead,
-    get_consent,
+    find_duplicate_lead_elsewhere,
+    find_duplicate_viewing_request,
+    is_valid_contact_storage_consent,
+    is_valid_lead_capture_consent,
 )
+from app.db.conversations import load_messages
 from app.db.search import get_property_by_id
+from app.handoff import (
+    HandoffReason,
+    build_handoff_summary,
+    extract_properties_discussed,
+)
+from app.preferences import PreferenceValues
 
 SessionFactory = Callable[[], Session]
 
@@ -41,15 +54,6 @@ ACTION_TOOL_NAMES = frozenset(
 
 _PHONE_PATTERN = re.compile(r"^\+?[0-9()\-\s]{5,30}$")
 _EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
-HandoffReason = Literal[
-    "unanswerable",
-    "legal_or_financial_advice",
-    "complaint",
-    "explicit_human_request",
-    "other",
-]
-
 
 def _clean_name(value: str) -> str:
     cleaned = value.strip()
@@ -189,8 +193,9 @@ def build_action_tools(
         RegisteredTool(
             name=CREATE_VIEWING_REQUEST_TOOL,
             description=(
-                "Record a customer's request to view a property. The request "
-                "is always created with status requested, never confirmed."
+                "Record a customer's request to view a property using trusted "
+                "conversation consent. The request is always created with "
+                "status requested, never confirmed."
             ),
             arguments_model=CreateViewingRequestArgs,
             handler=_make_viewing_handler(factory),
@@ -198,8 +203,9 @@ def build_action_tools(
         RegisteredTool(
             name=HANDOFF_TO_AGENT_TOOL,
             description=(
-                "Record a request for human assistance with a reason and "
-                "optional customer, property, and note details."
+                "Record a request for human assistance with a structured "
+                "summary. Contact details require trusted conversation "
+                "consent; a human has not yet responded."
             ),
             arguments_model=HandoffToAgentArgs,
             handler=_make_handoff_handler(factory),
@@ -243,12 +249,10 @@ def _make_lead_handler(session_factory: SessionFactory):
 
         with session_factory() as session:
             with session.begin():
-                consent = get_consent(session, context.consent_id)
-                if (
-                    consent is None
-                    or not consent.granted
-                    or consent.purpose != LEAD_CAPTURE_PURPOSE
-                    or consent.conversation_id != context.conversation_id
+                if not is_valid_lead_capture_consent(
+                    session,
+                    consent_id=context.consent_id,
+                    conversation_id=context.conversation_id,
                 ):
                     raise ToolExecutionError(
                         code="consent_denied",
@@ -264,11 +268,25 @@ def _make_lead_handler(session_factory: SessionFactory):
                         message="Property not found.",
                     )
 
+                if (
+                    find_do_not_contact_lead(
+                        session,
+                        phone=arguments.phone,
+                        email=arguments.email,
+                    )
+                    is not None
+                ):
+                    raise ToolExecutionError(
+                        code="do_not_contact",
+                        message="This contact has requested not to be contacted.",
+                    )
+
                 duplicate = find_duplicate_lead(
                     session,
                     phone=arguments.phone,
                     email=arguments.email,
                     property_id=arguments.property_id,
+                    conversation_id=context.conversation_id,
                 )
                 if duplicate is not None:
                     return {
@@ -276,6 +294,21 @@ def _make_lead_handler(session_factory: SessionFactory):
                         "status": duplicate.status,
                         "duplicate": True,
                     }
+
+                if (
+                    find_duplicate_lead_elsewhere(
+                        session,
+                        phone=arguments.phone,
+                        email=arguments.email,
+                        property_id=arguments.property_id,
+                        conversation_id=context.conversation_id,
+                    )
+                    is not None
+                ):
+                    raise ToolExecutionError(
+                        code="duplicate_lead",
+                        message="A matching lead already exists.",
+                    )
 
                 try:
                     lead = create_lead(
@@ -292,6 +325,16 @@ def _make_lead_handler(session_factory: SessionFactory):
                         code="consent_denied",
                         message="Consent is not available for this conversation.",
                     ) from exc
+                except DoNotContactError as exc:
+                    raise ToolExecutionError(
+                        code="do_not_contact",
+                        message="This contact has requested not to be contacted.",
+                    ) from exc
+                except DuplicateLeadError as exc:
+                    raise ToolExecutionError(
+                        code="duplicate_lead",
+                        message="A matching lead already exists.",
+                    ) from exc
 
                 return {
                     "lead_id": lead.id,
@@ -307,34 +350,120 @@ def _make_viewing_handler(session_factory: SessionFactory):
         arguments: CreateViewingRequestArgs,
         context: ToolContext,
     ) -> dict[str, Any]:
-        if not context.contact_storage_authorized:
+        if context.conversation_id is None or context.consent_id is None:
             raise ToolExecutionError(
                 code="contact_not_authorized",
-                message="Contact details require trusted authorization.",
+                message="Contact details require trusted conversation consent.",
             )
 
         with session_factory() as session:
             with session.begin():
+                if not is_valid_contact_storage_consent(
+                    session,
+                    consent_id=context.consent_id,
+                    conversation_id=context.conversation_id,
+                ):
+                    raise ToolExecutionError(
+                        code="consent_denied",
+                        message=(
+                            "Consent is not available for this conversation."
+                        ),
+                    )
+
                 if get_property_by_id(session, arguments.property_id) is None:
                     raise ToolExecutionError(
                         code="invalid_property",
                         message="Property not found.",
                     )
 
-                request = create_viewing_request(
+                if (
+                    find_do_not_contact_lead(
+                        session,
+                        phone=arguments.phone,
+                        email=arguments.email,
+                    )
+                    is not None
+                ):
+                    raise ToolExecutionError(
+                        code="do_not_contact",
+                        message=(
+                            "This contact has requested not to be contacted."
+                        ),
+                    )
+
+                duplicate = find_duplicate_viewing_request(
                     session,
+                    conversation_id=context.conversation_id,
                     property_id=arguments.property_id,
-                    name=arguments.name,
                     phone=arguments.phone,
                     email=arguments.email,
-                    preferred_time_text=arguments.preferred_time_text,
                 )
+                if duplicate is not None:
+                    return {
+                        "viewing_request_id": duplicate.id,
+                        "status": duplicate.status,
+                        "duplicate": True,
+                    }
+
+                try:
+                    request = create_viewing_request(
+                        session,
+                        conversation_id=context.conversation_id,
+                        consent_id=context.consent_id,
+                        property_id=arguments.property_id,
+                        name=arguments.name,
+                        phone=arguments.phone,
+                        email=arguments.email,
+                        preferred_time_text=arguments.preferred_time_text,
+                    )
+                except ConsentRequiredError as exc:
+                    raise ToolExecutionError(
+                        code="consent_denied",
+                        message=(
+                            "Consent is not available for this conversation."
+                        ),
+                    ) from exc
+                except PropertyNotFoundError as exc:
+                    raise ToolExecutionError(
+                        code="invalid_property",
+                        message="Property not found.",
+                    ) from exc
+                except DoNotContactError as exc:
+                    raise ToolExecutionError(
+                        code="do_not_contact",
+                        message=(
+                            "This contact has requested not to be contacted."
+                        ),
+                    ) from exc
+
                 return {
                     "viewing_request_id": request.id,
                     "status": "requested",
+                    "duplicate": False,
                 }
 
     return handler
+
+
+def _property_summary(property_row: Any) -> dict[str, Any]:
+    summary: dict[str, Any] = {"id": property_row.id}
+    for field in (
+        "title",
+        "listing_type",
+        "property_type",
+        "price_etb",
+        "price_period",
+        "bedrooms",
+        "bathrooms",
+        "status",
+    ):
+        value = getattr(property_row, field, None)
+        if value is not None:
+            summary[field] = value
+    area = getattr(property_row, "area", None)
+    if area is not None and getattr(area, "name", None):
+        summary["area"] = area.name
+    return summary
 
 
 def _make_handoff_handler(session_factory: SessionFactory):
@@ -345,32 +474,143 @@ def _make_handoff_handler(session_factory: SessionFactory):
         has_contact = bool(
             arguments.customer_name or arguments.phone or arguments.email
         )
-        if has_contact and not context.contact_storage_authorized:
+        if has_contact and (
+            context.conversation_id is None or context.consent_id is None
+        ):
             raise ToolExecutionError(
                 code="contact_not_authorized",
-                message="Contact details require trusted authorization.",
+                message="Contact details require trusted conversation consent.",
             )
 
         with session_factory() as session:
             with session.begin():
+                valid_consent_id: int | None = None
+                if (
+                    context.conversation_id is not None
+                    and context.consent_id is not None
+                    and is_valid_contact_storage_consent(
+                        session,
+                        consent_id=context.consent_id,
+                        conversation_id=context.conversation_id,
+                    )
+                ):
+                    valid_consent_id = context.consent_id
+                elif has_contact:
+                    raise ToolExecutionError(
+                        code="consent_denied",
+                        message=(
+                            "Consent is not available for this conversation."
+                        ),
+                    )
+
                 if (
                     arguments.property_id is not None
-                    and get_property_by_id(session, arguments.property_id) is None
+                    and get_property_by_id(session, arguments.property_id)
+                    is None
                 ):
                     raise ToolExecutionError(
                         code="invalid_property",
                         message="Property not found.",
                     )
 
-                handoff = create_handoff(
-                    session,
+                if has_contact and (
+                    find_do_not_contact_lead(
+                        session,
+                        phone=arguments.phone,
+                        email=arguments.email,
+                    )
+                    is not None
+                ):
+                    raise ToolExecutionError(
+                        code="do_not_contact",
+                        message=(
+                            "This contact has requested not to be contacted."
+                        ),
+                    )
+
+                properties_discussed: list[dict[str, Any]] = []
+                if context.conversation_id is not None:
+                    history = load_messages(session, context.conversation_id)
+                    properties_discussed = extract_properties_discussed(history)
+                if arguments.property_id is not None:
+                    property_row = get_property_by_id(
+                        session,
+                        arguments.property_id,
+                    )
+                    if property_row is not None and not any(
+                        item.get("id") == property_row.id
+                        for item in properties_discussed
+                    ):
+                        properties_discussed.append(
+                            _property_summary(property_row)
+                        )
+
+                contact_details = None
+                if has_contact and valid_consent_id is not None:
+                    contact_details = {
+                        "name": arguments.customer_name,
+                        "phone": arguments.phone,
+                        "email": arguments.email,
+                    }
+
+                summary = build_handoff_summary(
                     reason=arguments.reason,
+                    preferences=context.preferences or PreferenceValues(),
+                    properties_discussed=properties_discussed,
+                    contact_details=contact_details,
                     note=arguments.note,
-                    customer_name=arguments.customer_name,
-                    phone=arguments.phone,
-                    email=arguments.email,
-                    property_id=arguments.property_id,
                 )
+
+                try:
+                    handoff = create_handoff(
+                        session,
+                        conversation_id=context.conversation_id,
+                        reason=arguments.reason,
+                        note=arguments.note,
+                        customer_name=(
+                            arguments.customer_name
+                            if valid_consent_id is not None
+                            else None
+                        ),
+                        phone=(
+                            arguments.phone
+                            if valid_consent_id is not None
+                            else None
+                        ),
+                        email=(
+                            arguments.email
+                            if valid_consent_id is not None
+                            else None
+                        ),
+                        property_id=arguments.property_id,
+                        summary=summary,
+                        consent_id=valid_consent_id,
+                    )
+                except ConsentRequiredError as exc:
+                    raise ToolExecutionError(
+                        code=(
+                            "consent_denied"
+                            if context.consent_id is not None
+                            else "contact_not_authorized"
+                        ),
+                        message=(
+                            "Contact details require trusted conversation "
+                            "consent."
+                        ),
+                    ) from exc
+                except DoNotContactError as exc:
+                    raise ToolExecutionError(
+                        code="do_not_contact",
+                        message=(
+                            "This contact has requested not to be contacted."
+                        ),
+                    ) from exc
+                except PropertyNotFoundError as exc:
+                    raise ToolExecutionError(
+                        code="invalid_property",
+                        message="Property not found.",
+                    ) from exc
+
                 return {
                     "handoff_id": handoff.id,
                     "status": "open",

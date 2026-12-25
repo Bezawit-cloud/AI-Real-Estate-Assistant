@@ -282,6 +282,7 @@ def test_database_layer_refuses_cross_conversation_consent(session):
 
 def test_valid_viewing_request_is_requested_not_confirmed(session):
     property_id = session.scalar(select(func.min(Property.id)))
+    consent_id = record_lead_consent()
     registry = build_action_tool_registry(session_factory=session_factory)
 
     result = registry.execute(
@@ -295,7 +296,10 @@ def test_valid_viewing_request_is_requested_not_confirmed(session):
                 "preferred_time_text": "Saturday morning",
             },
         ),
-        context=ToolContext(contact_storage_authorized=True),
+        context=ToolContext(
+            consent_id=consent_id,
+            conversation_id=CONVERSATION_ID,
+        ),
     )
 
     assert result.result["status"] == "ok"
@@ -304,12 +308,15 @@ def test_valid_viewing_request_is_requested_not_confirmed(session):
 
     request = session.get(ViewingRequest, data["viewing_request_id"])
     assert request is not None
+    assert request.conversation_id == CONVERSATION_ID
+    assert request.consent_id == consent_id
     assert request.property_id == property_id
     assert request.preferred_time_text == "Saturday morning"
     assert request.status == "requested"
 
 
 def test_viewing_request_with_invalid_property_is_rejected(session):
+    consent_id = record_lead_consent()
     registry = build_action_tool_registry(session_factory=session_factory)
 
     result = registry.execute(
@@ -322,7 +329,10 @@ def test_viewing_request_with_invalid_property_is_rejected(session):
                 "phone": "+251911234567",
             },
         ),
-        context=ToolContext(contact_storage_authorized=True),
+        context=ToolContext(
+            consent_id=consent_id,
+            conversation_id=CONVERSATION_ID,
+        ),
     )
 
     assert result.result["error"]["code"] == "invalid_property"
@@ -351,6 +361,7 @@ def test_viewing_contact_requires_trusted_authorization(session):
 
 def test_valid_handoff_is_open_and_not_claimed_as_answered(session):
     property_id = session.scalar(select(func.min(Property.id)))
+    consent_id = record_lead_consent()
     registry = build_action_tool_registry(session_factory=session_factory)
 
     result = registry.execute(
@@ -365,7 +376,10 @@ def test_valid_handoff_is_open_and_not_claimed_as_answered(session):
                 "property_id": property_id,
             },
         ),
-        context=ToolContext(contact_storage_authorized=True),
+        context=ToolContext(
+            consent_id=consent_id,
+            conversation_id=CONVERSATION_ID,
+        ),
     )
 
     assert result.result["status"] == "ok"
@@ -374,11 +388,16 @@ def test_valid_handoff_is_open_and_not_claimed_as_answered(session):
 
     handoff = session.get(Handoff, data["handoff_id"])
     assert handoff is not None
+    assert handoff.conversation_id == CONVERSATION_ID
+    assert handoff.consent_id == consent_id
     assert handoff.reason == "explicit_human_request"
     assert handoff.note == "Please call me."
     assert handoff.customer_name == "Abebe Tesfaye"
     assert handoff.property_id == property_id
     assert handoff.status == "open"
+    assert handoff.summary["reason"] == "explicit_human_request"
+    assert handoff.summary["contact_details"]["phone"] == "+251911234567"
+    assert handoff.summary["properties_discussed"][0]["id"] == property_id
 
 
 def test_handoff_without_contact_works_without_contact_authorization(session):
@@ -462,11 +481,12 @@ def test_existing_read_only_tools_still_work_in_combined_registry():
         ToolCall(
             id="call-search",
             name="search_properties",
-            arguments={"limit": 1},
+            arguments={"listing_type": "rent", "limit": 1},
         )
     )
 
     assert result.result["status"] == "ok"
+    assert result.result["data"]["match_status"] == "match"
     assert result.result["data"]["count"] == 1
 
 

@@ -71,6 +71,7 @@ def search_from_message(
             min_price=extracted.min_budget_etb,
             max_price=extracted.max_budget_etb,
             bedrooms=extracted.bedrooms,
+            furnished=extracted.furnished,
             limit=limit,
         ),
         require_criteria=True,

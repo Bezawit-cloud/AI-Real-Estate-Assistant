@@ -639,6 +639,16 @@ def test_consent_from_another_conversation_is_rejected_by_runtime(session):
 
 def test_viewing_request_is_never_reported_as_confirmed(session):
     property_id = session.scalar(select(func.min(Property.id)))
+    with Session(engine) as database_session:
+        consent = record_consent(
+            database_session,
+            conversation_id="conv-viewing",
+            purpose=LEAD_CAPTURE_PURPOSE,
+            wording_shown="I agree to be contacted.",
+            granted=True,
+        )
+        database_session.commit()
+        consent_id = consent.id
     fake = FakeLLMClient(
         [
             tool_response(
@@ -661,12 +671,14 @@ def test_viewing_request_is_never_reported_as_confirmed(session):
         "I want to view a property.",
         client=fake,
         session_factory=session_factory,
-        context=ToolContext(contact_storage_authorized=True),
+        context=ToolContext(consent_id=consent_id),
     )
 
     assert result.outcome == "completed"
     request = session.scalar(select(ViewingRequest))
     assert request is not None
+    assert request.conversation_id == "conv-viewing"
+    assert request.consent_id == consent_id
     assert request.status == "requested"
     trace = trace_for(result)
     assert trace.tool_results[0]["result"]["data"]["status"] == "requested"

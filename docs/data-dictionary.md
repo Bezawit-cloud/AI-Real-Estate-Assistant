@@ -1,15 +1,14 @@
 # Database data dictionary
 
 This document describes the PostgreSQL schema used by the AI Real Estate
-Assistant in Week 1. It is based on:
+Assistant, including the core property tables and the Week 5 action,
+conversation, preference, consent, viewing, and handoff tables. It is based on:
 
-- `app/db/models/area.py`
-- `app/db/models/property.py`
-- `app/db/models/base.py`
-- `app/db/migrations/versions/f62dc6bb2b45_create_core_property_tables.py`
+- `app/db/models/`
+- `app/db/migrations/versions/`
 - The live PostgreSQL database, inspected with `psql`
 
-The current Alembic revision is `f62dc6bb2b45`.
+The current Alembic revision is `c3e4f5a6b7c8`.
 
 ## Current data snapshot
 
@@ -93,7 +92,7 @@ by the application's SQLAlchemy models.
 
 | Column | Database type | Nullable | Default | Meaning |
 | --- | --- | --- | --- | --- |
-| `version_num` | `varchar(32)` | No | None | The currently applied Alembic revision. Currently `f62dc6bb2b45`. |
+| `version_num` | `varchar(32)` | No | None | The currently applied Alembic revision. Currently `c3e4f5a6b7c8`. |
 
 ## Keys and foreign keys
 
@@ -299,8 +298,9 @@ The `area` query parameter has `min_length=1` and `max_length=200` validation.
 
 Alembic uses `alembic_version` to know which migration revision is applied. It
 is not an application table and has no foreign keys to the property tables. The
-current row contains `a9b8c7d6e5f4`, the head that includes the action,
-conversation/trace, and conversation-bound consent tables.
+current head is `c3e4f5a6b7c8`, which includes the action, conversation/trace,
+conversation-bound consent, customer-preference, viewing-request context, and
+handoff summary/context changes.
 
 ## Defaults: database versus SQLAlchemy
 
@@ -348,14 +348,30 @@ Append-only consent audit rows:
 | --- | --- |
 | `id` | Primary key |
 | `conversation_id` | Optional foreign key to the conversation where consent was obtained |
-| `purpose` | Consent purpose, currently `lead_capture` |
+| `purpose` | Consent purpose: `lead_capture` or `contact_storage` (legacy rows may hold other values) |
 | `wording_shown` | The exact wording shown to the customer |
 | `granted` | Whether the customer granted consent |
 | `created_at` | Timestamp |
 
-Consent records are created by trusted application code. New records require a
-conversation ID. Legacy rows with `conversation_id = NULL` are retained but
-cannot authorize new leads.
+Consent records are append-only audit rows created only by trusted backend
+code. New records require a conversation ID, a non-blank `purpose`, and the
+exact `wording_shown`; the database supplies `created_at`. Legacy rows with
+`conversation_id = NULL` are retained but cannot authorize new leads.
+
+The runtime records one row for every explicit customer response to a pending
+lead-capture consent question:
+
+- `granted = true`: the customer agreed.
+- `granted = false`: the customer declined. No lead or contact record is
+  created, and the refusal supersedes earlier grants for the same conversation
+  and purpose.
+
+The latest `lead_capture` row for a conversation is authoritative. A lead
+cannot use an older granted record after a later refusal. Viewing-request and
+handoff contact storage accepts a current granted `lead_capture` or
+`contact_storage` record; the newest row across both accepted purposes is
+authoritative, so a later refusal under either purpose revokes earlier grants.
+The exact `consent_id` used is stored on the viewing request or handoff.
 
 ### `leads`
 
@@ -370,40 +386,136 @@ cannot authorize new leads.
 | `created_at` | Timestamp |
 
 `save_customer_lead` always writes `status = 'new'`. A lead cannot be inserted
-without a granted `lead_capture` consent record.
+without a current granted `lead_capture` consent record that belongs to the same
+conversation. The model cannot supply a consent ID, conversation ID, status, or
+consent flag as tool arguments; those values live in trusted `ToolContext` or
+are assigned by backend logic.
+
+Lead creation rules:
+
+- A missing, denied, wrong-purpose, cross-conversation, legacy, or superseded
+  consent record rejects creation with a safe consent error.
+- Duplicate detection is scoped to the current conversation for lead reuse.
+  A matching lead in another conversation returns a generic duplicate error
+  without exposing its ID, status, or contact data.
+- A `do_not_contact` lead for the same normalized phone or case-insensitive
+  email blocks all new lead creation, regardless of conversation.
+- Lead creation is transactional; validation and contact lookup failures roll
+  back without storing contact details.
+
+Lead lifecycle statuses:
+
+| Status | Meaning |
+| --- | --- |
+| `new` | Initial status assigned by `save_customer_lead` |
+| `contacted` | Trusted backend/admin has contacted the lead |
+| `qualified` | Trusted backend/admin marked the lead qualified |
+| `closed` | Lead workflow is closed |
+| `do_not_contact` | Terminal suppression state; blocks future contact storage |
+
+Status changes happen only through trusted backend/admin logic
+(`update_lead_status`), never through a Gemini tool. Allowed transitions are
+`new -> contacted/qualified/closed/do_not_contact`,
+`contacted -> qualified/closed/do_not_contact`,
+`qualified -> closed/do_not_contact`, and `closed -> do_not_contact`.
+`do_not_contact` is terminal. Reapplying the same status is idempotent.
+
+Runtime consent flow:
+
+1. Before collecting or saving contact details, the assistant must ask the
+   customer for permission. The runtime enforces the canonical wording when a
+   model asks for contact details without recorded consent or after a blocked
+   lead-capture attempt, and includes the backend consent state in the system
+   prompt.
+2. When the customer explicitly replies yes or no to that pending question, the
+   backend records a `consent_records` row with the exact assistant wording,
+   purpose `lead_capture`, conversation ID, timestamp, and decision.
+3. A grant is passed to tools only through trusted `ToolContext.consent_id`.
+   Model text claiming consent, unprompted "yes" replies, and model-supplied
+   consent arguments never create consent or authorize a lead.
+4. A refusal is recorded and short-circuits the turn with a deterministic
+   refusal reply; the model is not called and no lead is saved.
 
 ### `viewing_requests`
 
+Migration `c3e4f5a6b7c8` adds conversation, lead, and consent links to the
+original viewing table.
+
 | Column | Meaning |
 | --- | --- |
 | `id` | Primary key |
-| `property_id` | Required foreign key to `properties` |
+| `conversation_id` | Optional foreign key to `conversations.id` with `ON DELETE RESTRICT`; non-blank when present |
+| `lead_id` | Optional foreign key to `leads.id` with `ON DELETE RESTRICT` |
+| `consent_id` | Optional foreign key to `consent_records.id` with `ON DELETE RESTRICT` |
+| `property_id` | Required foreign key to `properties` with `ON DELETE RESTRICT` |
 | `name` | Customer name |
 | `phone` / `email` | At least one is required |
 | `preferred_time_text` | Optional free-text customer preference |
-| `status` | Defaults to `requested`; tools never write `confirmed` |
+| `status` | Defaults to `requested`; values are `requested`, `confirmed`, or `declined` |
 | `created_at` | Timestamp |
 
 The current tool does not parse a structured date/time because no such field
-exists in the schema. It records free text and always returns `requested`.
-Persisting viewing-request contact details requires trusted
-`contact_storage_authorized=True` context; lead-capture consent is not reused.
+exists in the schema. It records free text and always creates a new request with
+`status = 'requested'`. Persisting contact details requires a current granted
+conversation-scoped consent record passed through trusted `ToolContext`; the
+handler verifies it through backend logic and stores its `consent_id`. Invalid,
+legacy, cross-conversation, wrong-purpose, superseded, or missing consent is
+rejected before any row is written. The model cannot supply `status`,
+`consent_id`, `conversation_id`, or authorization flags as tool arguments.
+
+Creation rules:
+
+- The property must exist.
+- A `do_not_contact` lead matching the normalized phone or case-insensitive
+  email blocks the request.
+- A duplicate request for the same conversation, property, and contact details
+  returns the existing row instead of inserting another; other conversations
+  are isolated and can create their own requests.
+- A same-conversation matching lead is linked automatically when available;
+  a supplied `lead_id` from another conversation is rejected.
+- Only trusted backend/admin logic may transition a request to `confirmed` or
+  `declined` through `update_viewing_request_status`:
+  `requested -> confirmed`, `requested -> declined`, and idempotent same-status
+  calls are allowed; transitions out of `confirmed` or `declined` are rejected.
+- Model output guards replace any claim that a viewing was confirmed or
+  submitted without a successful tool result. The safe submitted reply still
+  says the agency will contact the customer to confirm.
 
 ### `handoffs`
+
+Migration `c3e4f5a6b7c8` adds conversation, lead, consent, and structured
+summary fields to the original handoff table.
 
 | Column | Meaning |
 | --- | --- |
 | `id` | Primary key |
+| `conversation_id` | Optional foreign key to `conversations.id` with `ON DELETE RESTRICT`; non-blank when present |
+| `lead_id` | Optional foreign key to `leads.id` with `ON DELETE RESTRICT` |
+| `consent_id` | Optional foreign key to `consent_records.id` with `ON DELETE RESTRICT` |
 | `reason` | `unanswerable`, `legal_or_financial_advice`, `complaint`, `explicit_human_request`, or `other` |
-| `note` | Optional free-text detail |
+| `note` | Optional free-text detail, redacted before persistence |
 | `customer_name`, `phone`, `email` | Optional customer details |
-| `property_id` | Optional foreign key to `properties` |
-| `status` | Defaults to `open`; tools never mark a human as having responded |
+| `property_id` | Optional foreign key to `properties` with `ON DELETE RESTRICT` |
+| `summary` | Optional JSONB object validated against the required summary keys |
+| `status` | Defaults to `open`; tools always create `open` and never mark a human as having responded |
 | `created_at` | Timestamp |
 
-Persisting handoff contact details requires trusted
-`contact_storage_authorized=True` context. Handoffs without contact details work
-without that authorization.
+`summary` must be a JSON object containing `customer_requirements`,
+`saved_preferences`, `properties_discussed`, `reason`,
+`reason_for_escalation`, `contact_details`, and `suggested_next_action`.
+`customer_requirements` and `saved_preferences` mirror the trusted persisted
+preferences; `properties_discussed` is derived from successful tool results
+(and an optional referenced property); `contact_details` is `null` unless
+consent authorizes storage. Handoffs without contact details work without
+consent, while persisting any contact details requires the same current granted
+conversation-scoped consent and `do_not_contact` checks as viewing requests.
+
+Runtime escalation detection deterministically recognizes explicit human
+requests, complaints, legal/financial advice questions, and unanswerable
+questions, then creates an `open` handoff through trusted backend code and
+returns a safe reply that does not claim a human responded. The model may also
+call `handoff_to_agent`; model-supplied trusted fields and false human-response
+claims are rejected or replaced.
 
 ## Conversation and trace tables
 
@@ -431,7 +543,17 @@ and per-turn tracing:
 Sensitive contact arguments inside persisted tool-call messages are redacted
 with `[redacted]`, including `preferred_time_text`. Property IDs, search filters,
 and tool results remain available for conversation continuity. User and assistant
-message text is retained because it is needed for continuity.
+message text is retained verbatim because it is needed for continuity.
+
+Operational history is separate from structured CRM contact rows (`leads`,
+`viewing_requests`, and consented handoff contact fields). The explicit policy
+in `app/privacy.py` is retain-verbatim/mask-on-read: no automatic deletion,
+truncation, rewrite, or historical cleanup is performed on
+`conversation_messages`. Context management trims only the in-memory list sent
+to the model; the complete conversation remains in PostgreSQL. Audit and
+inspection views mask contact details on read, and audit output includes the
+retention-policy metadata. A future historical erasure workflow would require
+separate approval and possibly a schema migration.
 
 ### `turn_traces`
 
@@ -456,3 +578,118 @@ keeps the unredacted text needed for continuity. Token values and cost are never
 fabricated when the provider does not supply them. When grounding blocks a
 candidate reply, the safe fallback is what is persisted as the assistant message
 and trace response; the grounding audit preserves structured violation details.
+
+## Customer preferences
+
+Migration `b2c3d4e5f6a7` adds one preference row per conversation. The table is
+separate from `conversations` so a conversation can exist without preferences
+and so preference updates do not rewrite conversation history.
+
+### `customer_preferences`
+
+| Column | Meaning |
+| --- | --- |
+| `conversation_id` | Primary key and foreign key to `conversations.id` with `ON DELETE CASCADE` |
+| `area` | Optional raw area text; non-blank when present |
+| `min_budget_etb` / `max_budget_etb` | Optional positive ETB budgets; when both are present, `min_budget_etb <= max_budget_etb` |
+| `bedrooms` | Optional integer from 0 to 10 |
+| `property_type` | Optional `apartment`, `house`, `land`, or `commercial` |
+| `listing_type` | Optional `sale` or `rent` |
+| `furnished` | Optional boolean; used by property search when supplied |
+| `updated_at` | Timestamp of the last preference change |
+
+### Preference update behavior
+
+- Preferences are scoped to one conversation and loaded only by trusted backend
+  code using the conversation ID supplied to `run_agent`.
+- Python parses explicit preference statements from each customer message; the
+  model is not trusted to write preferences.
+- Initial preferences create the row. Later turns update only fields explicitly
+  mentioned; omitted fields are preserved.
+- Explicit clearing phrases such as "any area", "clear max budget", or "any
+  furnishing" store `NULL` for that field.
+- Relative budget requests use the stored budget as a deterministic reference:
+  `something cheaper` lowers it by 10%, `a little cheaper` by 5%, `much cheaper`
+  by 20%, and `something more expensive` raises it by 10% (with analogous 5%/20%
+  variants documented in `app/preferences.py`). The runtime prefers
+  `max_budget_etb`; if only `min_budget_etb` exists it uses that field. Only the
+  selected budget field changes; all other preferences are preserved.
+- If no stored reference budget exists, or a relative update cannot produce a
+  valid budget range, the runtime leaves preferences unchanged and returns the
+  deterministic clarification `What is your new maximum budget in ETB?`.
+  Numeric deltas such as "cheaper by 10k" are not converted into guessed
+  percentages and still request an explicit budget. Explicit amounts such as
+  "something cheaper under 40k" use the explicit budget parser and take
+  precedence.
+- A budget update that would make `min_budget_etb > max_budget_etb` is rejected
+  and clarified instead of persisted.
+- `save_preferences` validates the merged values before writing and updates
+  `updated_at` only when a value changes.
+
+### Runtime flow
+
+1. `run_agent` loads complete conversation history and preferences inside the
+   same transaction that appends the user message and creates the turn trace.
+2. It parses the user message with deterministic rules, merges the patch with
+   persisted preferences, and saves only changed fields.
+3. The trusted preference snapshot is included in the agent system prompt and
+   passed through `ToolContext.preferences`.
+4. Before each model request, `app/context.py` builds a bounded in-memory
+   context window using `LLM_CONTEXT_MAX_MESSAGES` (default 20 prior messages)
+   and `LLM_CONTEXT_TOKEN_BUDGET` (default 12000 estimated input tokens). It
+   keeps a contiguous suffix of complete recent turns, preserves tool-call/
+   result pairs and the current user message, and never mutates persisted
+   history. If the required system prompt, tools, and current turn cannot fit,
+   the runtime returns a deterministic safe reply and records a
+   `context_budget_exceeded` trace error.
+5. The `search_properties` tool uses the trusted preference snapshot as the
+   authoritative filter set when called by the runtime, including cleared fields
+   represented as `None`; model-supplied preference arguments cannot override
+   it. Direct tool callers without runtime preferences can still pass explicit
+   filters.
+6. If a preference update needs clarification, the runtime persists the user
+   message and deterministic clarification reply without calling the model.
+7. Conversation timestamps are updated whenever a message is appended. Failed
+   turns (`provider_error`, `invalid_response`, `max_iterations`,
+   `context_budget_exceeded`) persist a safe fallback assistant reply so history
+   remains coherent.
+
+## Conversation audit and read-only inspection
+
+Week 5 Task 5 adds no tables or migration. The audit trail in `app/audit.py` is
+derived from the existing records described above:
+
+- `conversation_messages` for the ordered message/tool timeline.
+- `customer_preferences` for the current saved preference snapshot.
+- Persisted user messages re-parsed with the same deterministic preference
+  parser as the runtime to reconstruct preference updates, because there is no
+  separate preference-history table.
+- `consent_records` for exact wording, decision, purpose, and timestamp.
+- `leads`, joined through `consent_records`, for conversation-scoped lead
+  status and masked contact fields.
+- `viewing_requests` and `handoffs` for conversation-scoped status, links,
+  preferred viewing time/note, and the validated handoff summary.
+
+The audit builder masks names, phone numbers, and email addresses in contact
+fields and summaries. Free-text phone/email patterns and names introduced with
+phrases such as "my name is ..." are also redacted on a best-effort basis. Raw
+contact data remains in operational tables and raw conversation message text
+under the explicit retain-verbatim/mask-on-read policy; no automatic deletion or
+historical rewrite is performed. The audit JSON includes `retention_policy`
+metadata from `app/privacy.py`.
+
+`scripts/inspect_conversation.py` is the read-only inspection interface:
+
+```bash
+uv run python scripts/inspect_conversation.py
+uv run python scripts/inspect_conversation.py --conversation-id <id>
+uv run python scripts/inspect_conversation.py --conversation-id <id> --json
+```
+
+It starts a PostgreSQL read-only transaction, uses only `SELECT` queries through
+`app.audit`, masks contact data by default, rolls back before exiting, and is
+not a CRM/admin UI. `eval/cases/week5.jsonl` contains 28 deterministic workflow
+evaluation cases executed inside rolled-back transactions by
+`app/week5_evaluation.py`. No schema change or expansion of stored data is
+required by context management, relative-budget rules, DNC enforcement, or the
+retention policy.

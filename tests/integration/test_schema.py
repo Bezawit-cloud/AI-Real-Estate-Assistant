@@ -16,6 +16,7 @@ def test_core_and_action_tables_exist():
         "conversations",
         "conversation_messages",
         "turn_traces",
+        "customer_preferences",
     } <= tables
     assert tables - {"alembic_version"} == {
         "areas",
@@ -28,6 +29,7 @@ def test_core_and_action_tables_exist():
         "conversations",
         "conversation_messages",
         "turn_traces",
+        "customer_preferences",
     }
 
 
@@ -158,11 +160,19 @@ def test_action_tables_have_required_columns_constraints_and_foreign_keys():
         for column in inspector.get_columns("viewing_requests")
     }
     assert viewing_columns["property_id"]["nullable"] is False
+    assert viewing_columns["conversation_id"]["nullable"] is True
+    assert viewing_columns["lead_id"]["nullable"] is True
+    assert viewing_columns["consent_id"]["nullable"] is True
     assert viewing_columns["status"]["default"] == "'requested'::text"
 
     handoff_columns = {
         column["name"]: column for column in inspector.get_columns("handoffs")
     }
+    assert handoff_columns["conversation_id"]["nullable"] is True
+    assert handoff_columns["lead_id"]["nullable"] is True
+    assert handoff_columns["consent_id"]["nullable"] is True
+    assert handoff_columns["summary"]["nullable"] is True
+    assert "JSONB" in str(handoff_columns["summary"]["type"]).upper()
     assert handoff_columns["status"]["default"] == "'open'::text"
 
     with engine.connect() as connection:
@@ -194,11 +204,95 @@ def test_action_tables_have_required_columns_constraints_and_foreign_keys():
     assert fk_map[("leads", "fk_leads_consent_id_consent_records")] == "r"
     assert fk_map[("leads", "fk_leads_property_id_properties")] == "r"
     assert fk_map[("viewing_requests", "fk_viewing_requests_property_id_properties")] == "r"
+    assert fk_map[("viewing_requests", "fk_viewing_requests_conversation_id_conversations")] == "r"
+    assert fk_map[("viewing_requests", "fk_viewing_requests_lead_id_leads")] == "r"
+    assert fk_map[("viewing_requests", "fk_viewing_requests_consent_id_consent_records")] == "r"
     assert fk_map[("handoffs", "fk_handoffs_property_id_properties")] == "r"
+    assert fk_map[("handoffs", "fk_handoffs_conversation_id_conversations")] == "r"
+    assert fk_map[("handoffs", "fk_handoffs_lead_id_leads")] == "r"
+    assert fk_map[("handoffs", "fk_handoffs_consent_id_consent_records")] == "r"
 
     check_names = {(table, name) for table, name in checks}
     assert ("leads", "ck_leads_contact_required") in check_names
     assert ("leads", "ck_leads_status_valid") in check_names
     assert ("viewing_requests", "ck_viewing_requests_status_valid") in check_names
+    assert (
+        "viewing_requests",
+        "ck_viewing_requests_conversation_id_not_blank",
+    ) in check_names
     assert ("handoffs", "ck_handoffs_status_valid") in check_names
+    assert ("handoffs", "ck_handoffs_summary_object") in check_names
+    assert (
+        "handoffs",
+        "ck_handoffs_conversation_id_not_blank",
+    ) in check_names
     assert ("consent_records", "ck_consent_records_purpose_not_blank") in check_names
+
+
+def test_customer_preferences_table_has_expected_columns_and_constraints():
+    inspector = inspect(engine)
+    columns = {
+        column["name"]: column
+        for column in inspector.get_columns("customer_preferences")
+    }
+
+    assert set(columns) == {
+        "conversation_id",
+        "area",
+        "min_budget_etb",
+        "max_budget_etb",
+        "bedrooms",
+        "property_type",
+        "listing_type",
+        "furnished",
+        "updated_at",
+    }
+    assert columns["conversation_id"]["nullable"] is False
+    assert columns["area"]["nullable"] is True
+    assert columns["min_budget_etb"]["nullable"] is True
+    assert columns["max_budget_etb"]["nullable"] is True
+    assert columns["bedrooms"]["nullable"] is True
+    assert columns["property_type"]["nullable"] is True
+    assert columns["listing_type"]["nullable"] is True
+    assert columns["furnished"]["nullable"] is True
+    assert columns["updated_at"]["nullable"] is False
+    assert columns["updated_at"]["type"].timezone is True
+
+    with engine.connect() as connection:
+        foreign_keys = connection.execute(
+            text(
+                """
+                SELECT conrelid::regclass::text, conname, confdeltype
+                FROM pg_constraint
+                WHERE contype = 'f'
+                  AND conrelid = 'customer_preferences'::regclass
+                """
+            )
+        ).all()
+        checks = connection.execute(
+            text(
+                """
+                SELECT conname
+                FROM pg_constraint
+                WHERE contype = 'c'
+                  AND conrelid = 'customer_preferences'::regclass
+                """
+            )
+        ).scalars().all()
+
+    fk_map = {(table, name): delete_type for table, name, delete_type in foreign_keys}
+    assert fk_map[
+        (
+            "customer_preferences",
+            "fk_customer_preferences_conversation_id_conversations",
+        )
+    ] == "c"
+    assert {
+        "ck_customer_preferences_area_not_blank",
+        "ck_customer_preferences_min_budget_positive",
+        "ck_customer_preferences_max_budget_positive",
+        "ck_customer_preferences_bedrooms_range",
+        "ck_customer_preferences_property_type_valid",
+        "ck_customer_preferences_listing_type_valid",
+        "ck_customer_preferences_budget_order",
+    } <= set(checks)
