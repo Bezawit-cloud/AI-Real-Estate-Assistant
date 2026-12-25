@@ -24,6 +24,7 @@ def test_models_register_core_and_action_tables():
         "conversations",
         "conversation_messages",
         "turn_traces",
+        "customer_preferences",
     }
 
 
@@ -32,6 +33,10 @@ def test_primary_keys_are_bigint_identity():
         if table.name == "conversations":
             assert isinstance(table.c.id.type, Text)
             assert table.c.id.primary_key
+            continue
+        if table.name == "customer_preferences":
+            assert isinstance(table.c.conversation_id.type, Text)
+            assert table.c.conversation_id.primary_key
             continue
 
         id_column = table.c.id
@@ -157,6 +162,49 @@ def test_check_constraints_cover_approved_rules():
         if isinstance(constraint, CheckConstraint)
     }
     assert "lower(btrim(alias))" in alias_checks["ck_area_aliases_alias_normalized"]
+
+
+def test_customer_preferences_model_has_expected_columns_and_checks():
+    preferences = Base.metadata.tables["customer_preferences"]
+
+    assert isinstance(preferences.c.conversation_id.type, Text)
+    assert preferences.c.conversation_id.primary_key
+    assert preferences.c.area.nullable is True
+    assert isinstance(preferences.c.min_budget_etb.type, BigInteger)
+    assert isinstance(preferences.c.max_budget_etb.type, BigInteger)
+    assert isinstance(preferences.c.bedrooms.type, SmallInteger)
+    assert preferences.c.furnished.nullable is True
+    assert preferences.c.updated_at.type.timezone is True
+    assert preferences.c.updated_at.onupdate is not None
+
+    fk = next(iter(preferences.c.conversation_id.foreign_keys))
+    assert fk.target_fullname == "conversations.id"
+    assert fk.ondelete == "CASCADE"
+
+    checks = {
+        constraint.name: str(constraint.sqltext)
+        for constraint in preferences.constraints
+        if isinstance(constraint, CheckConstraint)
+    }
+    assert "length(btrim(area))" in checks[
+        "ck_customer_preferences_area_not_blank"
+    ]
+    assert "min_budget_etb > 0" in checks[
+        "ck_customer_preferences_min_budget_positive"
+    ]
+    assert "max_budget_etb > 0" in checks[
+        "ck_customer_preferences_max_budget_positive"
+    ]
+    assert "bedrooms BETWEEN 0 AND 10" in checks[
+        "ck_customer_preferences_bedrooms_range"
+    ]
+    assert "'apartment'" in checks[
+        "ck_customer_preferences_property_type_valid"
+    ]
+    assert "'rent'" in checks["ck_customer_preferences_listing_type_valid"]
+    assert "min_budget_etb <= max_budget_etb" in checks[
+        "ck_customer_preferences_budget_order"
+    ]
 
 
 def test_relationships_configure_without_errors():

@@ -40,6 +40,7 @@ def test_search_arguments_accept_all_supported_filters():
         min_budget_etb=30_000,
         max_budget_etb=50_000,
         bedrooms=2,
+        furnished=True,
         limit=5,
     )
 
@@ -49,6 +50,7 @@ def test_search_arguments_accept_all_supported_filters():
     assert arguments.min_budget_etb == 30_000
     assert arguments.max_budget_etb == 50_000
     assert arguments.bedrooms == 2
+    assert arguments.furnished is True
     assert arguments.limit == 5
 
 

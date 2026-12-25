@@ -23,6 +23,7 @@ _FILTER_FIELDS = (
     "min_price",
     "max_price",
     "bedrooms",
+    "furnished",
     "status",
 )
 
@@ -33,6 +34,7 @@ _FILTER_LABELS = {
     "min_price": "min_price",
     "max_price": "max_price",
     "bedrooms": "bedrooms",
+    "furnished": "furnished",
     "status": "status",
 }
 
@@ -71,6 +73,7 @@ class PropertySearchFilters:
     min_price: int | None = None
     max_price: int | None = None
     bedrooms: int | None = None
+    furnished: bool | None = None
     status: str | None = None
     limit: int = 20
     offset: int = 0
@@ -193,6 +196,8 @@ def _query_properties(
         statement = statement.where(Property.price_etb <= filters.max_price)
     if filters.bedrooms is not None:
         statement = statement.where(Property.bedrooms == filters.bedrooms)
+    if filters.furnished is not None:
+        statement = statement.where(Property.furnished == filters.furnished)
     if filters.status is not None:
         statement = statement.where(Property.status == filters.status)
 
@@ -397,6 +402,17 @@ def _explain_alternative(
     if field_name == "bedrooms":
         return (
             f"{prefix} bedrooms: listing has {row.bedrooms} bedrooms, "
+            f"not {value}."
+        )
+    if field_name == "furnished":
+        if row.furnished is True:
+            actual = "furnished"
+        elif row.furnished is False:
+            actual = "unfurnished"
+        else:
+            actual = "unknown"
+        return (
+            f"{prefix} furnished: listing is {actual}, "
             f"not {value}."
         )
     if field_name == "status":

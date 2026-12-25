@@ -42,6 +42,7 @@ class SearchPropertiesArgs(BaseModel):
     min_budget_etb: int | None = Field(default=None, gt=0, strict=True)
     max_budget_etb: int | None = Field(default=None, gt=0, strict=True)
     bedrooms: int | None = Field(default=None, ge=0, le=10)
+    furnished: bool | None = None
     limit: int = Field(default=20, ge=1, le=100)
 
     @model_validator(mode="after")
@@ -76,8 +77,8 @@ def build_property_tools(
             name=SEARCH_PROPERTIES_TOOL,
             description=(
                 "Search the property inventory using exact listing type, "
-                "property type, area, budget, and bedroom filters. Returns "
-                "compact matching property summaries plus an explicit "
+                "property type, area, budget, bedroom, and furnished filters. "
+                "Returns compact matching property summaries plus an explicit "
                 "match_status. When no structured criteria are supplied it "
                 "returns insufficient_evidence instead of arbitrary rows; "
                 "alternatives are separate and are never matches."
@@ -125,18 +126,36 @@ def _make_search_handler(session_factory: SessionFactory):
         arguments: SearchPropertiesArgs,
         context: ToolContext,
     ) -> dict[str, Any]:
+        preferences = context.preferences
+        if preferences is not None:
+            # Runtime-supplied preferences are trusted backend state and are
+            # authoritative for every preference field, including cleared
+            # fields represented as None. The model may only choose the limit.
+            filters = PropertySearchFilters(
+                listing_type=preferences.listing_type,
+                property_type=preferences.property_type,
+                area=preferences.area,
+                min_price=preferences.min_budget_etb,
+                max_price=preferences.max_budget_etb,
+                bedrooms=preferences.bedrooms,
+                furnished=preferences.furnished,
+                limit=arguments.limit,
+            )
+        else:
+            filters = PropertySearchFilters(
+                listing_type=arguments.listing_type,
+                property_type=arguments.property_type,
+                area=arguments.area,
+                min_price=arguments.min_budget_etb,
+                max_price=arguments.max_budget_etb,
+                bedrooms=arguments.bedrooms,
+                furnished=arguments.furnished,
+                limit=arguments.limit,
+            )
         with session_factory() as session:
             result = search_properties(
                 session,
-                PropertySearchFilters(
-                    listing_type=arguments.listing_type,
-                    property_type=arguments.property_type,
-                    area=arguments.area,
-                    min_price=arguments.min_budget_etb,
-                    max_price=arguments.max_budget_etb,
-                    bedrooms=arguments.bedrooms,
-                    limit=arguments.limit,
-                ),
+                filters,
                 require_criteria=True,
                 include_alternatives=True,
             )

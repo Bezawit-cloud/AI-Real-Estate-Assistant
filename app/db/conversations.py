@@ -1,11 +1,16 @@
-"""Persistence helpers for conversations, messages, and turn traces."""
+"""Persistence helpers for operational conversations, messages, and turn traces.
+
+Complete message history is retained verbatim for continuity under the
+retention policy in ``app/privacy.py``. Structured CRM contact records live in
+the action tables and require valid conversation-scoped consent.
+"""
 
 from __future__ import annotations
 
 from typing import Any, Optional
 from uuid import uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.db.models import Conversation, ConversationMessage, TurnTrace
@@ -66,7 +71,8 @@ def append_message(
     conversation_id: str,
     message: LLMMessage | LLMToolCallMessage | LLMToolResultMessage,
 ) -> ConversationMessage:
-    ensure_conversation(session, conversation_id)
+    conversation = ensure_conversation(session, conversation_id)
+    conversation.updated_at = func.now()
 
     if isinstance(message, LLMMessage):
         message_type = message.role

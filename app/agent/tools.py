@@ -9,6 +9,7 @@ from typing import Any
 from pydantic import BaseModel, ValidationError
 
 from app.llm.client import ToolCall, ToolDefinition, ToolResult
+from app.preferences import PreferenceValues
 
 ToolHandler = Callable[[BaseModel, "ToolContext"], dict[str, Any]]
 
@@ -20,6 +21,7 @@ class ToolContext:
     consent_id: int | None = None
     conversation_id: str | None = None
     contact_storage_authorized: bool = False
+    preferences: PreferenceValues | None = None
 
 
 class ToolExecutionError(Exception):
