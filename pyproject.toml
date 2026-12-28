@@ -33,6 +33,10 @@ dev = [
 [tool.hatch.build.targets.wheel]
 packages = ["app"]
 
+[tool.vercel]
+# Explicit ASGI entrypoint for Vercel's FastAPI runtime.
+entrypoint = "app.main:app"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"

@@ -1,0 +1,620 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Homely AI is your intelligent real estate assistant. Discover properties, get answers, and arrange viewings through a simple conversation.">
+  <meta name="theme-color" content="#173F35">
+  <title>Homely AI — Find your place. Start with a conversation.</title>
+  <link rel="icon" type="image/svg+xml" href="/static/assets/favicon.svg">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="preconnect" href="https://images.unsplash.com">
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:ital,opsz,wght@0,9..144,400..600;1,9..144,400..600&family=Inter:wght@400;500;600&family=Manrope:wght@500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/static/styles.css">
+  <script>
+    document.documentElement.classList.add("js");
+    window.homelyImageFallback = function (image) {
+      if (!image || image.dataset.fallbackApplied === "true") {
+        return;
+      }
+      image.dataset.fallbackApplied = "true";
+      image.removeAttribute("srcset");
+      image.src = "/static/assets/photo-fallback.svg";
+      image.classList.add("img-fallback");
+    };
+  </script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+
+  <header class="site-header" id="top">
+    <div class="container nav-shell">
+      <a class="brand" href="#top" aria-label="Homely AI home">
+        <img class="brand-mark brand-mark--light" src="/static/assets/homely-mark-light.svg" width="34" height="34" alt="">
+        <img class="brand-mark brand-mark--dark" src="/static/assets/homely-mark.svg" width="34" height="34" alt="">
+        <span class="brand-wordmark">Homely AI</span>
+      </a>
+
+      <button class="nav-toggle" id="nav-toggle" type="button" aria-controls="primary-navigation" aria-expanded="false" aria-label="Open navigation menu">
+        <span class="nav-toggle-line" aria-hidden="true"></span>
+        <span class="nav-toggle-line" aria-hidden="true"></span>
+        <span class="nav-toggle-line" aria-hidden="true"></span>
+      </button>
+
+      <nav class="site-nav" id="primary-navigation" aria-label="Primary navigation">
+        <a class="nav-link" href="#how-it-works">How it works</a>
+        <a class="nav-link" href="#capabilities">Capabilities</a>
+        <a class="nav-link" href="#about">About</a>
+        <a class="button button--primary button--nav" href="#assistant">Try the assistant</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <section class="hero" aria-labelledby="hero-title">
+      <div class="hero-media" aria-hidden="true">
+        <img
+          class="hero-photo"
+          src="https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&amp;fit=crop&amp;w=2200&amp;q=82"
+          srcset="https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&amp;fit=crop&amp;w=1200&amp;q=80 1200w, https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&amp;fit=crop&amp;w=1800&amp;q=82 1800w, https://images.unsplash.com/photo-1600585154340-be6161a56a0c?auto=format&amp;fit=crop&amp;w=2400&amp;q=82 2400w"
+          sizes="100vw"
+          width="2400"
+          height="1600"
+          alt=""
+          fetchpriority="high"
+          decoding="async"
+          onerror="homelyImageFallback(this)"
+        >
+      </div>
+      <div class="hero-overlay" aria-hidden="true"></div>
+
+      <div class="container hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow">INTRODUCING HOMELY AI</p>
+          <h1 id="hero-title">A better way<br>to find your<br>next <span class="hero-highlight">home.</span></h1>
+          <p class="hero-description">Tell Homely AI what you're looking for. Discover properties, get answers, and arrange viewings through a simple conversation.</p>
+          <div class="hero-actions">
+            <a class="button button--primary button--hero" href="#assistant">
+              Try Homely AI
+              <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </a>
+            <a class="button button--text button--hero-text" href="#how-it-works">
+              See how it works
+              <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M10 4v12M5.5 11.5 10 16l4.5-4.5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </a>
+          </div>
+          <p class="hero-note"><span class="hero-note-mark" aria-hidden="true"></span>Discover properties through natural conversation.</p>
+        </div>
+
+        <aside class="hero-preview" aria-label="Illustrative Homely AI conversation preview">
+          <div class="preview-shell">
+            <div class="preview-topbar">
+              <div class="preview-identity">
+                <span class="preview-logo">
+                  <img src="/static/assets/homely-mark.svg" width="22" height="22" alt="">
+                </span>
+                <div>
+                  <span class="preview-name">Homely AI</span>
+                  <span class="preview-subtitle">Sample conversation</span>
+                </div>
+              </div>
+              <span class="preview-badge">Illustrative preview</span>
+            </div>
+
+            <div class="preview-thread">
+              <div class="preview-message preview-message--user">I'm looking for a modern two-bedroom apartment in Bole.</div>
+              <div class="preview-message preview-message--assistant">I can help with that. Do you have a preferred monthly budget?</div>
+              <div class="preview-message preview-message--user">Somewhere around 35,000 ETB.</div>
+              <div class="preview-message preview-message--assistant">Great. I'll look for two-bedroom apartments in Bole within your budget.</div>
+
+              <div class="preview-property">
+                <p class="preview-property-label">Sample property preview · Not a live listing</p>
+                <div class="preview-property-row">
+                  <img
+                    class="preview-property-photo"
+                    src="https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&amp;fit=crop&amp;w=160&amp;h=160&amp;q=75"
+                    width="58"
+                    height="58"
+                    alt=""
+                    decoding="async"
+                    onerror="homelyImageFallback(this)"
+                  >
+                  <div>
+                    <strong>2-bedroom apartment</strong>
+                    <span>Bole · Furnished · ~35,000 ETB / month</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="preview-footer">
+              <span><span class="preview-footer-dot" aria-hidden="true"></span>Conversation preview</span>
+              <span>Not live results</span>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section class="intro-bar" aria-label="Why Homely AI">
+      <div class="container intro-grid">
+        <div class="intro-item reveal">
+          <span class="intro-index">01</span>
+          <div>
+            <p class="intro-title">Natural conversation</p>
+            <p>Describe the home you want in your own words, not a search form.</p>
+          </div>
+        </div>
+        <div class="intro-item reveal reveal--delay">
+          <span class="intro-index">02</span>
+          <div>
+            <p class="intro-title">Grounded property details</p>
+            <p>Answers are drawn from the connected demonstration inventory.</p>
+          </div>
+        </div>
+        <div class="intro-item reveal reveal--delay-2">
+          <span class="intro-index">03</span>
+          <div>
+            <p class="intro-title">Human follow-through</p>
+            <p>Request a viewing or ask to connect with a human agent.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section discovery-section" id="discover" aria-labelledby="discover-title">
+      <div class="container discovery-grid">
+        <div class="discovery-copy reveal">
+          <p class="eyebrow">Property discovery</p>
+          <h2 id="discover-title">A more natural way to explore homes.</h2>
+          <p class="section-lead">Describe the location, budget, and details that matter to you. Homely AI turns that conversation into a clearer view of the homes available in the demonstration inventory.</p>
+
+          <ul class="discovery-points">
+            <li>
+              <span class="point-num">01</span>
+              <div>
+                <p class="point-title">Describe it naturally</p>
+                <p class="point-desc">Start with a sentence, not a filter panel. Tell Homely AI what you have in mind.</p>
+              </div>
+            </li>
+            <li>
+              <span class="point-num">02</span>
+              <div>
+                <p class="point-title">Refine as you go</p>
+                <p class="point-desc">Share your budget, preferred areas, and must-haves as the conversation develops.</p>
+              </div>
+            </li>
+            <li>
+              <span class="point-num">03</span>
+              <div>
+                <p class="point-title">Understand each option</p>
+                <p class="point-desc">Ask about amenities, pricing, and availability using grounded property information.</p>
+              </div>
+            </li>
+          </ul>
+
+          <a class="text-link discovery-link" href="#assistant">
+            Start a conversation
+            <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </a>
+        </div>
+
+        <div class="discovery-visual reveal reveal--delay" aria-label="Homely AI property inspiration">
+          <div class="photo-frame discovery-photo discovery-photo--main">
+            <img
+              src="https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&amp;fit=crop&amp;w=1200&amp;q=80"
+              srcset="https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&amp;fit=crop&amp;w=800&amp;q=78 800w, https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&amp;fit=crop&amp;w=1200&amp;q=80 1200w, https://images.unsplash.com/photo-1600210492486-724fe5c67fb0?auto=format&amp;fit=crop&amp;w=1600&amp;q=80 1600w"
+              sizes="(max-width: 900px) 92vw, 46vw"
+              width="1200"
+              height="900"
+              alt="Sunlit living room with warm timber furniture, leather sofa, and tall plants"
+              loading="lazy"
+              decoding="async"
+              onerror="homelyImageFallback(this)"
+            >
+            <span class="visual-tag"><span class="visual-tag-dot" aria-hidden="true"></span>Demo inventory · Grounded details</span>
+          </div>
+
+          <div class="photo-frame discovery-photo discovery-photo--secondary">
+            <img
+              src="https://images.unsplash.com/photo-1616594039964-ae9021a400a0?auto=format&amp;fit=crop&amp;w=700&amp;q=80"
+              srcset="https://images.unsplash.com/photo-1616594039964-ae9021a400a0?auto=format&amp;fit=crop&amp;w=480&amp;q=78 480w, https://images.unsplash.com/photo-1616594039964-ae9021a400a0?auto=format&amp;fit=crop&amp;w=700&amp;q=80 700w, https://images.unsplash.com/photo-1616594039964-ae9021a400a0?auto=format&amp;fit=crop&amp;w=900&amp;q=80 900w"
+              sizes="(max-width: 620px) 42vw, 20vw"
+              width="700"
+              height="875"
+              alt="Calm contemporary bedroom with upholstered bed and soft neutral textures"
+              loading="lazy"
+              decoding="async"
+              onerror="homelyImageFallback(this)"
+            >
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="assistant-section section" id="assistant" aria-labelledby="assistant-title">
+      <div class="container">
+        <div class="section-heading section-heading--center section-heading--on-dark reveal">
+          <p class="eyebrow eyebrow--on-dark">Try the demo</p>
+          <h2 id="assistant-title">Let's find a place that feels like yours.</h2>
+          <p>Tell us what you're looking for. Homely AI will help you explore your options.</p>
+        </div>
+
+        <div class="chat-shell reveal" id="chat-shell">
+          <div class="chat-header">
+            <div class="chat-identity">
+              <span class="chat-avatar">
+                <img src="/static/assets/homely-mark.svg" width="26" height="26" alt="">
+              </span>
+              <div>
+                <h3>Homely AI Assistant</h3>
+                <p class="chat-status" role="status">
+                  <span class="status-dot" aria-hidden="true"></span>
+                  <span id="chat-status-text">Ready to help</span>
+                </p>
+              </div>
+            </div>
+            <span class="chat-demo-tag">Public demo</span>
+          </div>
+
+          <div class="chat-messages" id="chat-messages" role="log" aria-live="polite" aria-label="Conversation with Homely AI">
+            <article class="message message--assistant message-enter">
+              <span class="message-avatar" aria-hidden="true">
+                <img src="/static/assets/homely-mark.svg" width="18" height="18" alt="">
+              </span>
+              <div class="message-body">
+                <span class="message-author">Homely AI</span>
+                <div class="message-bubble">
+                  <p>Hello! I'm Homely AI. Tell me a little about the home you're looking for, and I'll help you explore available properties.</p>
+                </div>
+              </div>
+            </article>
+
+            <div class="chat-starters" id="chat-starters" aria-label="Suggested prompts">
+              <p class="starters-label">Try asking</p>
+              <div class="starter-list">
+                <button class="starter-prompt" type="button" data-prompt="Find me a two-bedroom apartment in Bole.">Find me a two-bedroom apartment in Bole.</button>
+                <button class="starter-prompt" type="button" data-prompt="I'm looking for a furnished apartment.">I'm looking for a furnished apartment.</button>
+                <button class="starter-prompt" type="button" data-prompt="Show me properties within my budget.">Show me properties within my budget.</button>
+                <button class="starter-prompt" type="button" data-prompt="I want to arrange a viewing.">I want to arrange a viewing.</button>
+              </div>
+            </div>
+          </div>
+
+          <form class="chat-composer" id="chat-form" novalidate>
+            <div class="composer-field">
+              <label class="sr-only" for="chat-input">Message Homely AI</label>
+              <textarea id="chat-input" name="message" rows="1" maxlength="4000" placeholder="Ask about a property or share what you want..." autocomplete="off" aria-describedby="composer-hint char-count"></textarea>
+              <button class="send-button" id="send-button" type="submit" aria-label="Send message" disabled>
+                <svg viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                  <path d="M10 15V5M6 9l4-4 4 4" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </button>
+            </div>
+            <div class="composer-meta">
+              <span class="composer-hint" id="composer-hint">Enter to send · Shift + Enter for a new line</span>
+              <span class="char-count" id="char-count" aria-live="polite">0 / 4,000</span>
+            </div>
+          </form>
+        </div>
+
+        <p class="chat-privacy-note">This public demo uses synthetic property data. Please avoid sharing sensitive personal information.</p>
+      </div>
+    </section>
+
+    <section class="section capabilities-section" id="capabilities" aria-labelledby="capabilities-title">
+      <div class="container">
+        <div class="section-heading section-heading--split reveal">
+          <div>
+            <p class="eyebrow">Capabilities</p>
+            <h2 id="capabilities-title">More than property search.</h2>
+          </div>
+          <p>Finding a home involves more than browsing listings. Homely AI helps make the process simpler.</p>
+        </div>
+
+        <div class="capabilities-layout">
+          <div class="capabilities-visual reveal">
+            <img
+              src="https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&amp;fit=crop&amp;w=1000&amp;q=80"
+              srcset="https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&amp;fit=crop&amp;w=600&amp;q=78 600w, https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&amp;fit=crop&amp;w=900&amp;q=80 900w, https://images.unsplash.com/photo-1600607687939-ce8a6c25118c?auto=format&amp;fit=crop&amp;w=1200&amp;q=80 1200w"
+              sizes="(max-width: 940px) 100vw, 36vw"
+              width="1000"
+              height="1250"
+              alt="Open-plan modern living room with timber wall, soft sofa, and garden outlook"
+              loading="lazy"
+              decoding="async"
+              onerror="homelyImageFallback(this)"
+            >
+            <div class="capabilities-caption">
+              <p class="capabilities-caption-title">A clearer view of every option.</p>
+              <p>Ask about layout, amenities, pricing, and availability in one place.</p>
+            </div>
+          </div>
+
+          <div class="capability-grid">
+            <article class="capability-card reveal">
+              <div class="capability-top">
+                <span class="capability-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <circle cx="10.5" cy="10.5" r="5.5" stroke="currentColor" stroke-width="1.6"/>
+                    <path d="m15 15 4.5 4.5M8 10.5h5M10.5 8v5" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  </svg>
+                </span>
+                <span class="capability-number">01</span>
+              </div>
+              <div class="capability-body">
+                <h3>Smart Property Discovery</h3>
+                <p>Describe the home you're looking for in natural language and explore properties that match your requirements.</p>
+              </div>
+            </article>
+
+            <article class="capability-card capability-card--featured reveal reveal--delay">
+              <div class="capability-top">
+                <span class="capability-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M5 7h14M5 12h14M5 17h14" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                    <circle cx="9" cy="7" r="2" fill="currentColor"/>
+                    <circle cx="15" cy="12" r="2" fill="currentColor"/>
+                    <circle cx="10" cy="17" r="2" fill="currentColor"/>
+                  </svg>
+                </span>
+                <span class="capability-number">02</span>
+              </div>
+              <div class="capability-body">
+                <h3>Personalized Preferences</h3>
+                <p>Share your budget, preferred location, and property requirements. Homely AI uses your preferences to guide the conversation.</p>
+              </div>
+            </article>
+
+            <article class="capability-card capability-card--sage reveal">
+              <div class="capability-top">
+                <span class="capability-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <path d="M5 5.5h14v11H9l-4 3v-14Z" stroke="currentColor" stroke-width="1.6" stroke-linejoin="round"/>
+                    <path d="M9 9.5h6M9 12.5h4" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  </svg>
+                </span>
+                <span class="capability-number">03</span>
+              </div>
+              <div class="capability-body">
+                <h3>Property Information</h3>
+                <p>Ask questions about property details, amenities, pricing, and availability using grounded property information.</p>
+              </div>
+            </article>
+
+            <article class="capability-card reveal reveal--delay">
+              <div class="capability-top">
+                <span class="capability-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none">
+                    <rect x="4" y="5.5" width="16" height="14" rx="2" stroke="currentColor" stroke-width="1.6"/>
+                    <path d="M8 3.5v4M16 3.5v4M4 10h16M8.5 14h3" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+                  </svg>
+                </span>
+                <span class="capability-number">04</span>
+              </div>
+              <div class="capability-body">
+                <h3>Viewing &amp; Human Assistance</h3>
+                <p>Request a property viewing or ask for assistance from a human agent when you need it.</p>
+              </div>
+            </article>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section how-section" id="how-it-works" aria-labelledby="how-title">
+      <div class="container how-grid">
+        <div class="how-intro reveal">
+          <p class="eyebrow">How it works</p>
+          <h2 id="how-title">Finding your next home starts with a conversation.</h2>
+          <p class="section-lead">A simple, guided path from what you have in mind to a more informed next step.</p>
+
+          <div class="photo-frame how-photo">
+            <img
+              src="https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?auto=format&amp;fit=crop&amp;w=1000&amp;q=80"
+              srcset="https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?auto=format&amp;fit=crop&amp;w=600&amp;q=78 600w, https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?auto=format&amp;fit=crop&amp;w=900&amp;q=80 900w, https://images.unsplash.com/photo-1600566753190-17f0baa2a6c3?auto=format&amp;fit=crop&amp;w=1200&amp;q=80 1200w"
+              sizes="(max-width: 900px) 100vw, 42vw"
+              width="1000"
+              height="750"
+              alt="Contemporary timber-clad home with a quiet courtyard and tall trees"
+              loading="lazy"
+              decoding="async"
+              onerror="homelyImageFallback(this)"
+            >
+          </div>
+          <p class="how-caption">Designed to feel like a conversation, not a search form.</p>
+        </div>
+
+        <div class="how-steps reveal reveal--delay">
+          <ol class="steps-grid">
+            <li class="step">
+              <span class="step-number">01</span>
+              <div class="step-content">
+                <h3>Tell us what you need.</h3>
+                <p>Describe your preferred location, budget, property type, and requirements.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-number">02</span>
+              <div class="step-content">
+                <h3>Explore your options.</h3>
+                <p>Homely AI searches available property information and helps you understand your matches.</p>
+              </div>
+            </li>
+            <li class="step">
+              <span class="step-number">03</span>
+              <div class="step-content">
+                <h3>Take the next step.</h3>
+                <p>Request a viewing or connect with a human agent for further assistance.</p>
+              </div>
+            </li>
+          </ol>
+
+          <div class="how-footer">
+            <a class="button button--primary" href="#assistant">
+              Start with Homely AI
+              <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section trust-section" id="about" aria-labelledby="trust-title">
+      <div class="container trust-grid">
+        <div class="trust-visual reveal">
+          <div class="photo-frame trust-photo">
+            <img
+              src="https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&amp;fit=crop&amp;w=1000&amp;q=80"
+              srcset="https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&amp;fit=crop&amp;w=600&amp;q=78 600w, https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&amp;fit=crop&amp;w=900&amp;q=80 900w, https://images.unsplash.com/photo-1600566753086-00f18fb6b3ea?auto=format&amp;fit=crop&amp;w=1200&amp;q=80 1200w"
+              sizes="(max-width: 900px) 100vw, 48vw"
+              width="1000"
+              height="750"
+              alt="Bright, welcoming home interior with a timber staircase and garden views"
+              loading="lazy"
+              decoding="async"
+              onerror="homelyImageFallback(this)"
+            >
+          </div>
+          <div class="trust-caption">
+            <span class="trust-caption-icon" aria-hidden="true">
+              <svg viewBox="0 0 20 20" fill="none">
+                <path d="M10 2.8 16 5v4.5c0 3.6-2.4 6.2-6 7.7-3.6-1.5-6-4.1-6-7.7V5l6-2.2Z" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"/>
+                <path d="m7.2 9.8 1.9 1.9 3.7-4" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </span>
+            <div>
+              <strong>Demo environment</strong>
+              <span>Synthetic property data for transparent exploration.</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="trust-content reveal reveal--delay">
+          <p class="eyebrow">Trust &amp; transparency</p>
+          <h2 id="trust-title">AI assistance, with transparency.</h2>
+          <p class="section-lead">Homely AI is designed to make exploring property information feel simpler. It is a demonstration product, and its limits are part of the experience.</p>
+
+          <ul class="trust-list" aria-label="What to know about Homely AI">
+            <li>
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="m4.5 10.5 3.5 3.5 7.5-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <span>Property information comes from the connected demonstration database.</span>
+            </li>
+            <li>
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="m4.5 10.5 3.5 3.5 7.5-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <span>The current demo uses synthetic property data.</span>
+            </li>
+            <li>
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="m4.5 10.5 3.5 3.5 7.5-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <span>AI responses are grounded in available property information, but should not be treated as guaranteed accurate.</span>
+            </li>
+            <li>
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="m4.5 10.5 3.5 3.5 7.5-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <span>Viewing requests are requests, not confirmed appointments.</span>
+            </li>
+            <li>
+              <span class="trust-icon" aria-hidden="true">
+                <svg viewBox="0 0 20 20" fill="none">
+                  <path d="m4.5 10.5 3.5 3.5 7.5-8" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+                </svg>
+              </span>
+              <span>Human assistance is available through the handoff workflow.</span>
+            </li>
+          </ul>
+
+          <a class="text-link" href="#assistant">
+            Start a conversation
+            <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+              <path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </a>
+        </div>
+      </div>
+    </section>
+
+    <section class="cta-section" aria-labelledby="cta-title">
+      <div class="container">
+        <div class="cta-card reveal">
+          <img
+            class="cta-photo"
+            src="https://images.unsplash.com/photo-1600047509807-ba8f99d2cdde?auto=format&amp;fit=crop&amp;w=2000&amp;q=82"
+            srcset="https://images.unsplash.com/photo-1600047509807-ba8f99d2cdde?auto=format&amp;fit=crop&amp;w=1000&amp;q=80 1000w, https://images.unsplash.com/photo-1600047509807-ba8f99d2cdde?auto=format&amp;fit=crop&amp;w=1600&amp;q=82 1600w, https://images.unsplash.com/photo-1600047509807-ba8f99d2cdde?auto=format&amp;fit=crop&amp;w=2200&amp;q=82 2200w"
+            sizes="(max-width: 900px) 100vw, 1180px"
+            width="2000"
+            height="1250"
+            alt="Modern family home with timber cladding, lawn, and a clear blue sky"
+            loading="lazy"
+            decoding="async"
+            onerror="homelyImageFallback(this)"
+          >
+          <div class="cta-overlay" aria-hidden="true"></div>
+          <div class="cta-content">
+            <p class="eyebrow eyebrow--on-dark">Start your search</p>
+            <h2 id="cta-title">Find your place. Start with a conversation.</h2>
+            <p>Tell Homely AI what you're looking for and explore the demonstration inventory at your own pace.</p>
+            <a class="button button--light" href="#assistant">
+              Try Homely AI
+              <svg class="button-icon" viewBox="0 0 20 20" fill="none" aria-hidden="true">
+                <path d="M4 10h12M11 5l5 5-5 5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/>
+              </svg>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-brand">
+        <a class="brand brand--footer" href="#top" aria-label="Homely AI home">
+          <img class="brand-mark" src="/static/assets/homely-mark-light.svg" width="34" height="34" alt="">
+          <span class="brand-wordmark">Homely AI</span>
+        </a>
+        <p class="footer-tagline">Your Intelligent Real Estate Assistant.</p>
+        <p class="footer-built">Built to make finding a home feel simpler.</p>
+      </div>
+
+      <nav class="footer-nav" aria-label="Footer navigation">
+        <a href="#discover">Explore</a>
+        <a href="#how-it-works">How it works</a>
+        <a href="#capabilities">Capabilities</a>
+        <a href="#about">About</a>
+        <a href="#assistant">Try the assistant</a>
+      </nav>
+    </div>
+
+    <div class="container footer-bottom">
+      <p>© <span id="copyright-year">2026</span> Homely AI</p>
+      <p>Public demo · Synthetic property data</p>
+    </div>
+  </footer>
+
+  <script src="/static/app.js" defer></script>
+</body>
+</html>
