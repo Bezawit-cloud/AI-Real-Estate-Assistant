@@ -1,0 +1,40 @@
+# Files excluded from Vercel deployment uploads.
+#
+# Runtime files (app/, app/static/, alembic.ini, pyproject.toml, uv.lock,
+# .python-version) must stay included. Never upload local secrets.
+
+# Local environment files and secrets
+.env
+.env.*
+!.env.example
+
+# Virtual environments, caches, and bytecode
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Development, documentation, evaluation, and test material
+tests/
+eval/
+docs/
+scripts/
+Agents.md
+*.md
+!README.md
+*.pdf
+
+# Local tooling, VCS, and editor files
+.git/
+.github/
+.vercel/
+.idea/
+.vscode/
+.dockerignore
+docker-compose.yml
+*.log

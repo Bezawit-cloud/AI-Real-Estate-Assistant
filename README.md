@@ -9,21 +9,22 @@ The core rule is **the LLM proposes, the backend decides**. The model never
 receives database access and never supplies property rows. All returned
 properties come from SQL queries.
 
-> **Current status: Week 5 action flows, context budgeting, deterministic
-> relative budgets, DNC end-to-end protection, retention policy, handoff
-> usability rubric, audit inspection, and deterministic evaluation cases
-> implemented; live provider verification blocked.**
+> **Current status: Week 6 Homely AI public website, shared chat service,
+> website chat API, and Telegram webhook adapter implemented; WhatsApp and live
+> provider verification remain open.**
 > The repository contains a working PostgreSQL inventory, property API,
 > Gemini-backed extraction, a bounded agent loop, five permission-aware tools,
 > persistent conversation history, per-turn tracing, conversation preferences,
-> consent-gated lead capture, viewing requests, and structured human handoffs.
+> consent-gated lead capture, viewing requests, structured human handoffs, a
+> public Homely AI website, and a signed-session website chat endpoint.
 > Automated tests pass. Live Gemini verification remains blocked by provider
 > HTTP 503/504 responses, so no successful live tool-calling interaction or live
 > model accuracy is claimed. The 30-second handoff target has a reproducible
 > structural rubric and 6/6 structural scenario results, but no timed human
-> study has been run; the timed target is **not empirically verified**. A chat
-> HTTP endpoint, consent UI, messaging channels, administration UI, and
-> deployment are **not implemented yet**.
+> study has been run; the timed target is **not empirically verified**. The
+> WhatsApp channel, a consent/admin UI, user accounts, and production
+> deployment are **not implemented yet**; live Telegram delivery has not been
+> verified against the external Bot API.
 
 ---
 
@@ -90,10 +91,21 @@ properties come from SQL queries.
 - 28 executable deterministic Week 5 evaluation cases
   (`eval/cases/week5.jsonl`) run against rolled-back PostgreSQL transactions.
 - Best-effort PII redaction in persisted tool-call arguments and trace text.
-- 541 unit tests plus PostgreSQL-backed integration tests.
+- Shared channel-independent chat service (`app/chat_service.py`) that reuses
+  the existing runtime and Gemini client while returning only safe response
+  fields.
+- Website chat API (`POST /api/chat/message`) with message validation, signed
+  HttpOnly browser-session cookies, per-IP rate limiting, and safe errors.
+- Telegram webhook adapter (`POST /api/telegram/webhook`) with constant-time
+  secret-token verification, server-derived per-chat conversation IDs, bounded
+  in-process duplicate-update suppression, background processing, sanitized
+  Bot API delivery, and graceful unsupported-message/error handling.
+- Public Homely AI website (`app/static/`) served by FastAPI with an interactive
+  chat connected to the real backend.
+- 633 unit tests plus PostgreSQL-backed integration tests.
 
-Not implemented: chat HTTP endpoint, frontend, consent UI, lead administration,
-WhatsApp/Telegram integration, authentication, or production deployment. See
+Not implemented: WhatsApp channel, consent UI, lead administration, user
+authentication, or production deployment. See
 [`docs/project-plan.md`](docs/project-plan.md) for the wider roadmap.
 
 ## Week 3 acceptance checklist
@@ -315,7 +327,9 @@ Database-backed results
 ```
 
 `app/llm/search_flow.py` wires extraction, area resolution, and property search
-together as a Python function. There is no chat HTTP endpoint yet.
+together as a Python function. The website chat endpoint
+(`POST /api/chat/message`) and Telegram webhook (`POST /api/telegram/webhook`)
+use the shared chat service and bounded agent runtime instead.
 
 ### Agent runtime
 
@@ -466,6 +480,7 @@ next action.
 | HTTP / client | `httpx` (tests), `psycopg` 3 (PostgreSQL driver) |
 | Testing | pytest |
 | Configuration | `python-dotenv`, `.env` |
+| Deployment target | Vercel Python runtime (FastAPI) with external managed PostgreSQL |
 
 `google-genai` is pinned in `pyproject.toml`/`uv.lock` as `>=3.0.0`. The
 evaluation reports in this repository were produced with
@@ -663,6 +678,10 @@ cp .env.example .env
 #   LLM_MODEL=<optional model override>
 #   LLM_CONTEXT_MAX_MESSAGES=<optional prior-message window; default 20>
 #   LLM_CONTEXT_TOKEN_BUDGET=<optional estimated total input budget; default 12000>
+#   CHAT_SESSION_SECRET=<required; at least 32 random characters>
+#   CHAT_COOKIE_SECURE=<optional; defaults true outside development/test>
+#   TELEGRAM_BOT_TOKEN=<Telegram bot token from @BotFather>
+#   TELEGRAM_WEBHOOK_SECRET=<32-256 chars: A-Z, a-z, 0-9, _ or ->
 
 # 3. Start PostgreSQL
 docker compose up -d db
@@ -673,12 +692,15 @@ uv run alembic upgrade head
 # 5. Seed the synthetic inventory (idempotent)
 uv run python scripts/seed.py
 
-# 6. Start the API (optional for the NLU milestone)
+# 6. Start the API and public website
 uv run uvicorn app.main:app --reload
 ```
 
-The API is read-only:
+The API exposes:
 
+- `GET /` — public Homely AI website
+- `POST /api/chat/message` — signed-session website chat
+- `POST /api/telegram/webhook` — verified Telegram Bot API webhook
 - `GET /health`
 - `GET /properties`
 - `GET /properties/{id}`
@@ -686,6 +708,188 @@ The API is read-only:
 
 `.env` is ignored by Git. Never commit real keys or credentials. `.env.example`
 contains placeholders only.
+
+## Deploying to Vercel
+
+The FastAPI app, public website, website chat API, and Telegram webhook are
+prepared to deploy as one Vercel Function on the Python runtime, with
+PostgreSQL hosted as a separate managed service. **No public deployment has
+been performed yet**; the commands below are for local validation and for a
+later authorized preview deployment.
+
+### Vercel configuration files
+
+- `app/main.py` defines the top-level FastAPI `app`; `pyproject.toml` also sets
+  `[tool.vercel] entrypoint = "app.main:app"`.
+- `.python-version` pins Python `3.12`, matching `requires-python = ">=3.12"`
+  in `pyproject.toml`, `uv.lock`, and local development. Vercel supports Python
+  3.12–3.15 (3.12 is its default).
+- `vercel.json` sets the FastAPI framework preset and a `maxDuration` of 180
+  seconds for `app/main.py`. This covers the default five-iteration agent loop
+  (30-second LLM request timeout per call, up to about 150 seconds), PostgreSQL
+  work, and a 10-second Telegram send timeout within Vercel's Hobby 300-second
+  maximum. Revisit `maxDuration` if you raise `LLM_MAX_ITERATIONS` or provider
+  timeouts; keep it within your plan's limit (Hobby 300s, Pro/Enterprise up to
+  800s).
+- `vercel.json` `excludeFiles` removes tests, evaluation data, docs, scripts,
+  plans, and local env files from the function bundle. It deliberately keeps
+  `app/static/` so the website and static assets work whether Vercel serves the
+  `/static` mount from the CDN or the function bundle.
+- `.vercelignore` excludes local secrets (`.env`, `.env.*`), virtual
+  environments, caches, tests, evaluation data, docs, scripts, local plans, and
+  Docker files from deployment uploads. `.env.example` is placeholders only and
+  `.env` is never uploaded or committed. `.gitignore` also ignores `.vercel/`.
+
+Supported routes and assets are unchanged:
+
+- `GET /` — public Homely AI website (`FileResponse` for `app/static/index.html`)
+- `GET /static/*` — CSS, JavaScript, SVG marks, favicon, and photo fallback
+- `GET /health` — process health check; does not touch PostgreSQL or Gemini
+- `GET /properties`, `GET /properties/{id}` — PostgreSQL-backed listing API
+- `POST /api/chat/message` — signed-cookie website chat
+- `POST /api/telegram/webhook` — verified Telegram webhook
+- `GET /docs` — FastAPI interactive documentation
+
+### Required Vercel environment variables
+
+Set these in Vercel Project Settings → Environment Variables for each
+environment as appropriate. Use **Secret** values for credentials; never put
+secrets in `vercel.json`, `.env.example`, or Git. `DATABASE_URL` must be set
+before the function can serve any route because the SQLAlchemy engine is
+created when the app module imports.
+
+| Variable | Requirement | Notes |
+| --- | --- | --- |
+| `DATABASE_URL` | Required | Managed PostgreSQL URL using the psycopg 3 dialect and TLS, e.g. `postgresql+psycopg://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require`. |
+| `LLM_API_KEY` | Required for live chat | Gemini API key. Without it, chat turns fail safely with a provider error. |
+| `LLM_MODEL` | Optional | Defaults to the adapter default (`gemini-3.8-flash`); set the model approved for your account. |
+| `LLM_PROVIDER` | Optional | Reserved provider selector; the current adapter always uses Gemini. |
+| `LLM_MAX_ITERATIONS` | Optional | Default `5`; raising it increases worst-case function duration. |
+| `LLM_CONTEXT_MAX_MESSAGES` | Optional | Default `20`. |
+| `LLM_CONTEXT_TOKEN_BUDGET` | Optional | Default `12000`. |
+| `CHAT_SESSION_SECRET` | Required for website chat | At least 32 random characters; signs browser session cookies. Rotating it invalidates sessions. |
+| `APP_ENV` | Recommended: `production` | Non-development/test/local environments default cookies to `Secure`. |
+| `CHAT_COOKIE_SECURE` | Recommended: `true` | Explicitly require HTTPS cookies in production/preview. |
+| `CHAT_RATE_LIMIT_PER_MINUTE` | Optional | Default `20`; in-process only (see limitations below). |
+| `TELEGRAM_BOT_TOKEN` | Required for Telegram webhook | Bot token from `@BotFather`; also keys server-derived conversation IDs, so rotating it starts new conversations. |
+| `TELEGRAM_WEBHOOK_SECRET` | Required for Telegram webhook | 32–256 characters from `A-Z`, `a-z`, `0-9`, `_`, `-`; must match the `secret_token` registered with Telegram `setWebhook`. |
+
+The `POSTGRES_*` variables are used by local Docker Compose only, and the
+`WHATSAPP_*` / admin variables in `.env.example` are not required by the
+current Vercel routes.
+
+### PostgreSQL connectivity
+
+- Use a managed PostgreSQL service reachable from Vercel with TLS (for example
+  Neon, Supabase, Amazon RDS/Aurora, or Google Cloud SQL). The local Docker
+  Compose database is not reachable from Vercel.
+- Configure the URL with the psycopg 3 driver:
+  `postgresql+psycopg://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require`.
+  `psycopg[binary]` is installed, not `psycopg2`, so replace a provider URL
+  starting with `postgres://` or `postgresql://` with `postgresql+psycopg://`.
+  URL-encode special characters in the username or password. Follow the
+  provider's TLS requirements (for example `sslmode=require`, or stricter
+  certificate verification when a CA file is available).
+- Vercel runs concurrent requests in the same instance and can scale to
+  multiple instances. The existing `create_engine(..., pool_pre_ping=True)`
+  keeps a pool per function instance; use the provider's pooled endpoint (for
+  example PgBouncer/transaction pooling) and account for connection limits
+  across instances. `pool_pre_ping` discards stale connections, but it is not
+  a global connection limiter.
+- Apply migrations and seed synthetic demo data from a trusted machine or CI
+  job with the production URL, before first traffic. These commands are not
+  run automatically on Vercel requests or builds:
+
+```bash
+DATABASE_URL='postgresql+psycopg://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require' \
+  uv run alembic upgrade head
+DATABASE_URL='postgresql+psycopg://USER:PASSWORD@HOST:PORT/DATABASE?sslmode=require' \
+  uv run python scripts/seed.py
+```
+
+The seed command is for the synthetic demonstration inventory; do not run it
+against a database containing real listings.
+
+### Local Vercel development
+
+Install Vercel CLI 48.1.8 or later (requires Node.js) and keep dependencies in
+sync with `uv`:
+
+```bash
+uv sync
+# Configure local Postgres and `.env` as in Setup, then:
+vercel dev
+```
+
+On the first run, link an existing Vercel project if needed with `vercel link`
+(project metadata is stored in the ignored `.vercel/` directory). `vercel dev`
+serves the same FastAPI function and static website locally on
+`http://localhost:3000`. For local HTTP cookies set `APP_ENV=development` and
+`CHAT_COOKIE_SECURE=false`; keep `CHAT_COOKIE_SECURE=true` outside local
+development. Test `/`, `/health`, `/static/styles.css`, `/properties`, and
+`/api/chat/message`; remember `/properties` and chat require a reachable
+PostgreSQL database with migrations applied. The existing
+`uv run uvicorn app.main:app --reload` workflow remains available.
+
+### Preview deployment checklist (not yet performed)
+
+1. Only after explicit approval, import or link the repository in a Vercel
+   project. Note that the first deployment of a brand-new Vercel project goes
+   to production even without `--prod`; avoid creating a production project
+   until environment variables and database checks are ready, or confirm the
+   project/plan behavior first.
+2. Configure Preview environment variables separately from Production. Use a
+   dedicated preview PostgreSQL database (migrated and seeded separately) rather
+   than pointing preview at production data. Use separate preview credentials
+   for `CHAT_SESSION_SECRET` and, if testing Telegram, a separate bot/webhook
+   secret; otherwise leave Telegram variables unset in Preview.
+3. Run `uv sync` and `vercel dev` locally first, then deploy from a non-production
+   branch/PR (or `vercel deploy` against the linked project) to obtain a preview
+   URL. Do not use `vercel deploy --prod`.
+4. Smoke-check the preview: `GET /health`, `GET /`, `/static/styles.css`,
+   `/static/app.js`, `/static/assets/photo-fallback.svg`, `/properties`, and a
+   website chat request with safe test text in a preview database. Check Vercel
+   runtime logs for sanitized errors.
+5. A successful deployment only proves the configuration and application
+   imported. It does **not** prove live Gemini or Telegram success. Live Gemini
+   calls and Telegram webhook registration/delivery still require real
+   credentials and explicit verification (a local live chat probe previously
+   returned `provider_error`, and local Telegram credentials are empty).
+
+### Vercel concurrency, state, and background-processing limits
+
+Vercel Functions use Fluid compute by default: one instance can process
+concurrent requests, and traffic can be spread across multiple instances and
+cold starts. In-memory state is therefore not shared or durable:
+
+- `SlidingWindowRateLimiter` in `app/api/chat.py` tracks hits in process memory
+  keyed by `request.client.host`. Each Vercel instance has its own counter, so
+  limits reset on cold starts and concurrent instances can each allow the full
+  quota. It is a best-effort abuse guard only. For real enforcement, move the
+  counter to a shared store such as managed Redis/Vercel KV or PostgreSQL with
+  atomic expiry, and consider the proxy/client IP behavior on Vercel.
+  Telegram webhook requests are not separately rate limited.
+- `TelegramUpdateDeduplicator` in `app/channels/telegram.py` is also bounded
+  in-process state (24-hour TTL, 4096 update IDs). Duplicate deliveries routed
+  to another instance, or arriving after a restart/eviction, can be processed
+  again. A production-grade webhook should claim update IDs in a shared
+  Redis/PostgreSQL store with a unique constraint or use queue-level
+  deduplication. Failed Telegram/Gemini sends are not retried; an update ID is
+  claimed before background processing starts.
+- `POST /api/telegram/webhook` verifies the secret header, claims the update ID,
+  schedules `TelegramAdapter.handle_update` using FastAPI `BackgroundTasks`,
+  and returns `200` immediately. On Vercel the background work runs inside the
+  same function invocation and is bounded by the function's `maxDuration`
+  (currently 180 seconds) and instance lifecycle; if the invocation is cut off,
+  the instance is terminated, or the run exceeds the duration, the turn and
+  outbound Telegram reply can be lost without a retry. The adapter catches and
+  logs sanitized errors, but once the webhook has returned `200`, Telegram will
+  not necessarily redeliver.
+- For reliable production background processing, move update handling to a
+  durable queue/worker (for example Vercel Queues with Celery/Dramatiq or an
+  external queue) and process idempotently with shared deduplication and
+  retry/backoff. That requires code and/or schema changes not included in this
+  deployment-preparation task.
 
 ## Testing
 
@@ -696,7 +900,7 @@ uv run pytest -o addopts= --tb=no -q
 ```
 
 Unit tests do not make live Gemini calls. The integration suite needs the
-Docker database and seeded inventory. The unit suite currently has **541
+Docker database and seeded inventory. The unit suite currently has **633
 tests**, all passing.
 
 Non-destructive integration coverage for the Week 5 workflow and action safety
@@ -714,7 +918,10 @@ uv run pytest -o addopts= -q \
   tests/integration/test_week5_customer_isolation.py \
   tests/integration/test_week5_dnc_runtime.py \
   tests/integration/test_week5_privacy_retention.py \
-  tests/integration/test_week5_evaluation_cases.py
+  tests/integration/test_week5_evaluation_cases.py \
+  tests/integration/test_chat_api.py \
+  tests/integration/test_website.py \
+  tests/integration/test_telegram_webhook.py
 ```
 
 Some pre-existing integration suites use `DELETE` cleanup fixtures and should
@@ -797,13 +1004,29 @@ client. It stops after the first provider error rather than retrying repeatedly.
   `gemini-3.1-flash-lite`. Newer Flash models were rate-limited or unavailable
   during evaluation.
 - All properties are synthetic demonstration data. There are no live listings.
-- There is no production deployment, chat HTTP endpoint, frontend, consent UI,
-  or messaging integration yet.
-- The agent runtime is a Python API, not an HTTP chat service. The runtime
-  handles the in-conversation consent question/answer flow and records consent
-  for the same conversation; trusted callers may also supply an existing
-  `ToolContext(consent_id=...)`, but the latest recorded refusal still takes
-  precedence. Lead capture otherwise returns `consent_required`.
+- Vercel deployment configuration is prepared, but there is no public
+  production deployment yet, and live Gemini/Telegram verification remains
+  pending. There is no WhatsApp integration, user account authentication,
+  consent UI, or lead administration UI yet. The Telegram adapter is
+  implemented and tested with an injected Bot API transport, but live Telegram
+  webhook registration and delivery have not been verified.
+- The website chat API binds browser conversations with signed HttpOnly session
+  cookies; it is not user authentication, and in-memory rate limits are per
+  process and direct client IP. The public demo uses synthetic property data.
+- Telegram conversation IDs are deterministic HMAC-derived identifiers keyed by
+  the bot token, so rotating the token starts new conversations. The webhook
+  verifies Telegram's secret-token header and acknowledges updates before
+  processing them via FastAPI background tasks; handling is best-effort and
+  does not retry failed sends. Duplicate update suppression is bounded and
+  in-memory only, so it is not shared across multiple workers or retained
+  across restarts; a durable store or database migration would be required for
+  multi-process deployment. Telegram webhook requests are not separately rate
+  limited. Vercel concurrency, durable-state, and background-task limitations
+  are detailed in [Deploying to Vercel](#deploying-to-vercel).
+- The runtime handles the in-conversation consent question/answer flow and
+  records consent for the same conversation; trusted callers may also supply an
+  existing `ToolContext(consent_id=...)`, but the latest recorded refusal still
+  takes precedence. Lead capture otherwise returns `consent_required`.
 - Consent records without a conversation association are treated as legacy and
   cannot authorize new leads.
 - The consent request is triggered by the assistant before collecting or
