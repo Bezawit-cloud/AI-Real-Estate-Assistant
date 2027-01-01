@@ -578,6 +578,26 @@ def test_synth_code_attribution_requires_exact_code_boundary():
     )
 
 
+def test_full_title_mention_binds_field_claims_to_matching_property():
+    result = check_grounding(
+        "SYNTH-003 | 4-bedroom family house with garden is reserved at "
+        "42,000,000 ETB with 4 bedrooms and 4 bathrooms in Bole.",
+        search_results(P348_SUMMARY),
+    )
+
+    assert result.is_grounded, result.violations
+    assert {
+        (claim.field, claim.property_id)
+        for claim in result.supported
+    } >= {
+        ("bedrooms", 348),
+        ("bathrooms", 348),
+        ("price_etb", 348),
+        ("status", 348),
+        ("area", 348),
+    }
+
+
 def test_ambiguous_property_reference_is_unsupported():
     result = check_grounding(
         "The apartment costs 55,000 ETB per month.",

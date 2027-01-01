@@ -643,7 +643,7 @@ class _Checker:
                 )
 
         if title_matches:
-            self._current_property_id = title_matches[-1]
+            self._current_property_id = title_matches[-1][0]
         elif code_claims:
             self._current_property_id = code_claims[-1][1]
         elif not explicit_ids:
@@ -726,7 +726,7 @@ class _Checker:
         if explicit_ids:
             active_pids: list[int | None] = list(dict.fromkeys(explicit_ids))
         elif title_matches:
-            active_pids = [title_matches[-1]]
+            active_pids = [title_matches[-1][0]]
         elif self._current_property_id is not None:
             active_pids = [self._current_property_id]
         elif len(self.evidence.properties) == 1:
