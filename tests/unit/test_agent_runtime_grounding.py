@@ -587,6 +587,100 @@ def test_insufficient_evidence_reply_passes_grounding(runtime_state):
     assert record["grounded"] is True
 
 
+def test_no_match_in_requested_area_with_alternative_is_grounded(runtime_state):
+    alternative_property = deepcopy(P346_SUMMARY)
+    alternative_property["area"] = {"id": 94, "name": "Gulele"}
+    reply = (
+        "Congratulations on your wedding! I couldn't find a rental house in "
+        "Bole right now. As an alternative, Property 346 is in Gulele at "
+        "55,000 ETB per month."
+    )
+    fake = FakeLLMClient(
+        [
+            tool_response(call()),
+            text_response(reply),
+        ]
+    )
+
+    result = run_agent(
+        "conv-wedding-typo",
+        "hey there i got married today and im looking for hoem to live you to "
+        "rent aounf bole",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(
+            handler=lambda arguments, context: _no_match_payload(
+                alternatives=[
+                    {
+                        "is_match": False,
+                        "relaxed_filter": "area",
+                        "unmet_requirements": ["area=Bole"],
+                        "explanation": "Alternative in a different area.",
+                        "property": alternative_property,
+                    }
+                ]
+            )
+        ),
+    )
+
+    assert result.outcome == "completed"
+    assert result.reply == reply
+    assert runtime_state.preferences.area == "Bole"
+    record = grounding_record(runtime_state)
+    assert record["status"] == "passed"
+    assert record["grounded"] is True
+    assert record["violations"] == []
+
+
+def test_repeated_legacy_fallback_is_replaced_with_grounded_summary(runtime_state):
+    legacy_fallback = (
+        "I couldn’t verify one or more property details in that answer, so I "
+        "won’t repeat them. Please ask me to check the listing again or "
+        "request a human agent."
+    )
+    alternatives = [
+        {
+            "is_match": False,
+            "relaxed_filter": "area",
+            "unmet_requirements": ["area"],
+            "explanation": "Alternative in a different area.",
+            "property": deepcopy(P346_SUMMARY),
+        }
+    ]
+    fake = FakeLLMClient(
+        [
+            tool_response(call()),
+            text_response(legacy_fallback),
+        ]
+    )
+
+    result = run_agent(
+        "conv-repeated-fallback",
+        "list of houses around bole",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(
+            handler=lambda arguments, context: _no_match_payload(
+                alternatives=alternatives
+            )
+        ),
+    )
+
+    assert result.outcome == "completed"
+    assert result.reply != legacy_fallback
+    assert "Property 346" in result.reply
+    assert "alternatives, not exact matches" in result.reply
+    assert runtime_state.finished["assistant_response"] == result.reply
+    assert any(
+        error.get("code") == "repeated_fallback_replaced"
+        for error in runtime_state.finished["errors"]
+    )
+    record = grounding_record(runtime_state)
+    assert record["status"] == "passed"
+    assert record["grounded"] is True
+    assert record["violations"] == []
+
+
 def test_alternative_property_is_grounded_but_not_a_match(runtime_state):
     reply = (
         "Property 346 is not a match, but it is shown as an alternative at "

@@ -691,3 +691,291 @@ def test_search_tool_uses_model_arguments_without_runtime_preferences(
     assert filters.listing_type == "sale"
     assert filters.furnished is False
     assert filters.limit == 5
+
+
+def test_runtime_acknowledges_emotion_and_redirects_to_property_need(
+    preference_store,
+):
+    fake = FakeLLMClient(
+        [text_response("Which area would you like to focus on?")]
+    )
+
+    result = run_agent(
+        "conv-emotion",
+        "I'm so frustrated with this search. I need a rental in Bole.",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(),
+    )
+
+    assert result.outcome == "completed"
+    assert result.reply == (
+        "I understand this has been frustrating. "
+        "Which area would you like to focus on?"
+    )
+    assert "Customer tone cue: frustration" in fake.requests[0].system_prompt
+
+
+def test_runtime_compacts_old_history_into_summary_and_preserves_context(
+    preference_store,
+):
+    preference_store.preferences["conv-compaction"] = PreferenceValues(
+        area="Bole",
+        listing_type="rent",
+        property_type="apartment",
+        bedrooms=2,
+        max_budget_etb=50_000,
+    )
+    old_message = (
+        "I need a rental apartment in Bole under 50,000 ETB with 2 "
+        "bedrooms, 2 bathrooms, parking and a balcony. I prefer a quiet place."
+    )
+    preference_store.messages["conv-compaction"] = [
+        LLMMessage(role="user", content=old_message),
+        LLMMessage(
+            role="assistant",
+            content=(
+                "Would you like me to arrange a viewing for property 346?"
+            ),
+        ),
+        LLMMessage(
+            role="user",
+            content="For now I could also consider Yeka.",
+        ),
+        LLMMessage(role="assistant", content="Noted."),
+    ]
+    fake = FakeLLMClient(
+        [text_response("What would you like to check about that listing?")]
+    )
+
+    result = run_agent(
+        "conv-compaction",
+        "Can you tell me more about that one?",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(),
+        context_limits=ConversationContextLimits(
+            max_history_messages=2,
+            max_context_tokens=2000,
+        ),
+    )
+
+    assert result.outcome == "completed"
+    request = fake.requests[0]
+    prompt = request.system_prompt
+    assert "Conversation summary" in prompt
+    assert "- location: Bole" in prompt
+    assert "bathrooms: 2" in prompt
+    assert "amenities: parking, balcony" in prompt
+    assert "I prefer a quiet place" in prompt
+    assert "property 346" in prompt
+    assert "arrange a viewing" in prompt
+    history_contents = [
+        message.content
+        for message in request.history
+        if hasattr(message, "content")
+    ]
+    assert old_message not in history_contents
+    assert history_contents == [
+        "For now I could also consider Yeka.",
+        "Noted.",
+        "Can you tell me more about that one?",
+    ]
+    # Persisted history stays complete even though the prompt is compacted.
+    assert len(preference_store.messages["conv-compaction"]) == 6
+
+
+def test_runtime_compaction_summary_applies_latest_requirement_corrections(
+    preference_store,
+):
+    preference_store.preferences["conv-compaction-correction"] = PreferenceValues(
+        area="Bole",
+        listing_type="rent",
+        property_type="apartment",
+    )
+    preference_store.messages["conv-compaction-correction"] = [
+        LLMMessage(
+            role="user",
+            content=(
+                "I need a rental apartment in Bole with 2 bathrooms, "
+                "parking and a balcony."
+            ),
+        ),
+        LLMMessage(role="assistant", content="Got it."),
+    ]
+    fake = FakeLLMClient([text_response("Updated.")])
+
+    result = run_agent(
+        "conv-compaction-correction",
+        "Actually I need 1 bathroom, and remove the parking and balcony "
+        "requirements.",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(),
+        context_limits=ConversationContextLimits(
+            max_history_messages=0,
+            max_context_tokens=2400,
+        ),
+    )
+
+    assert result.outcome == "completed"
+    prompt = fake.requests[0].system_prompt
+    assert "bathrooms: 1" in prompt
+    assert "bathrooms: 2" not in prompt
+    assert "amenities: parking" not in prompt
+    assert "amenities: balcony" not in prompt
+
+
+def test_runtime_explicit_correction_and_removal_update_only_named_fields(
+    preference_store,
+):
+    preference_store.preferences["conv-correct"] = PreferenceValues(
+        area="Bole",
+        listing_type="rent",
+        property_type="apartment",
+        bedrooms=2,
+        max_budget_etb=50_000,
+    )
+    fake = FakeLLMClient([text_response("Updated your preferences.")])
+
+    result = run_agent(
+        "conv-correct",
+        "Actually I meant Yeka, not Bole, and remove the bedroom preference.",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(),
+    )
+
+    assert result.outcome == "completed"
+    assert preference_store.preferences["conv-correct"] == PreferenceValues(
+        area="Yeka",
+        listing_type="rent",
+        property_type="apartment",
+        max_budget_etb=50_000,
+    )
+    prompt = fake.requests[0].system_prompt
+    assert "- area: Yeka" in prompt
+    assert "- area: Bole" not in prompt
+    assert "- bedrooms:" not in prompt
+    assert "- listing_type: rent" in prompt
+
+
+def test_runtime_ambiguous_preference_update_clarifies_without_persisting(
+    preference_store,
+):
+    current = PreferenceValues(area="Bole", bedrooms=2)
+    preference_store.preferences["conv-ambiguous"] = current
+    fake = FakeLLMClient([])
+
+    result = run_agent(
+        "conv-ambiguous",
+        "I need 2 or 3 bedrooms.",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(),
+    )
+
+    assert result.outcome == "completed"
+    assert result.reply == "How many bedrooms would you prefer?"
+    assert fake.requests == []
+    assert preference_store.preferences["conv-ambiguous"] == current
+
+
+def test_runtime_temporary_context_applies_only_to_current_request(
+    preference_store,
+):
+    current = PreferenceValues(
+        area="Yeka",
+        listing_type="rent",
+        property_type="apartment",
+        max_budget_etb=50_000,
+    )
+    preference_store.preferences["conv-temporary"] = current
+    captured_contexts = []
+    fake = FakeLLMClient(
+        [
+            tool_response(
+                ToolCall(
+                    id="call-1",
+                    name="search_properties",
+                    arguments={"limit": 5},
+                )
+            ),
+            text_response("Search completed."),
+        ]
+    )
+
+    result = run_agent(
+        "conv-temporary",
+        "For now I need a 2 bedroom place in Bole under 40k.",
+        client=fake,
+        session_factory=session_factory,
+        tool_registry=search_registry(captured_contexts),
+    )
+
+    assert result.outcome == "completed"
+    assert preference_store.preferences["conv-temporary"] == current
+    assert captured_contexts[0].preferences == PreferenceValues(
+        area="Bole",
+        listing_type="rent",
+        property_type="apartment",
+        bedrooms=2,
+        max_budget_etb=40_000,
+    )
+    prompt = fake.requests[0].system_prompt
+    assert "- area: Yeka" in prompt
+    assert "Temporary context for this request" in prompt
+    assert "- area: Bole" in prompt.split(
+        "Temporary context for this request",
+        1,
+    )[1]
+
+
+def test_runtime_summary_compaction_keeps_conversations_isolated(
+    preference_store,
+):
+    preference_store.preferences["conv-iso-a"] = PreferenceValues(area="Bole")
+    preference_store.preferences["conv-iso-b"] = PreferenceValues(area="Yeka")
+    preference_store.messages["conv-iso-a"] = [
+        LLMMessage(role="user", content="Check property 111 in Bole."),
+        LLMMessage(role="assistant", content="Okay."),
+    ]
+    preference_store.messages["conv-iso-b"] = [
+        LLMMessage(role="user", content="Check property 222 in Yeka."),
+        LLMMessage(role="assistant", content="Okay."),
+    ]
+    client_a = FakeLLMClient([text_response("Checking A.")])
+    run_agent(
+        "conv-iso-a",
+        "What next?",
+        client=client_a,
+        session_factory=session_factory,
+        tool_registry=search_registry(),
+        context_limits=ConversationContextLimits(
+            max_history_messages=0,
+            max_context_tokens=2000,
+        ),
+    )
+    client_b = FakeLLMClient([text_response("Checking B.")])
+    run_agent(
+        "conv-iso-b",
+        "What next?",
+        client=client_b,
+        session_factory=session_factory,
+        tool_registry=search_registry(),
+        context_limits=ConversationContextLimits(
+            max_history_messages=0,
+            max_context_tokens=2000,
+        ),
+    )
+
+    prompt_a = client_a.requests[0].system_prompt
+    prompt_b = client_b.requests[0].system_prompt
+    assert "- location: Bole" in prompt_a
+    assert "property 111" in prompt_a
+    assert "Yeka" not in prompt_a
+    assert "property 222" not in prompt_a
+    assert "- location: Yeka" in prompt_b
+    assert "property 222" in prompt_b
+    assert "Bole" not in prompt_b
+    assert "property 111" not in prompt_b

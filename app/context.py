@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import math
 import os
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -81,10 +81,16 @@ class ContextWindow:
     dropped_messages: int
     max_history_messages: int
     max_context_tokens: int
+    summary: str | None = None
+    effective_system_prompt: str | None = None
 
     @property
     def history_message_count(self) -> int:
         return len(self.messages)
+
+
+SummaryBuilder = Callable[[Sequence[LLMHistoryMessage]], str | None]
+_SUMMARY_SEPARATOR = "\n\n"
 
 
 def _read_int_env(name: str, default: int, *, minimum: int) -> int:
@@ -227,22 +233,50 @@ def _group_into_turns(
     return turns
 
 
+def _safe_summary(
+    summary_builder: SummaryBuilder | None,
+    dropped: Sequence[LLMHistoryMessage],
+) -> str | None:
+    if summary_builder is None or not dropped:
+        return None
+    try:
+        summary = summary_builder(dropped)
+    except Exception:
+        return None
+    if not isinstance(summary, str):
+        return None
+    cleaned = summary.strip()
+    return cleaned or None
+
+
+def _compose_system_prompt(
+    system_prompt: str,
+    summary: str | None,
+) -> str:
+    if not summary:
+        return system_prompt
+    return f"{system_prompt}{_SUMMARY_SEPARATOR}{summary}"
+
+
 def build_context_window(
     messages: Sequence[LLMHistoryMessage],
     *,
     system_prompt: str,
     tools: Sequence[ToolDefinition] = (),
     limits: ConversationContextLimits | None = None,
+    summary_builder: SummaryBuilder | None = None,
 ) -> ContextWindow:
     """Return a bounded model context from full conversation messages.
 
     ``messages`` contains prior persisted history followed by the current
     user message and any current-turn assistant/tool messages. Prior history is
     selected as a contiguous suffix of complete conversation turns, preserving
-    tool-call/tool-result pairs. The current user message is required and is
-    preserved verbatim. If the required system prompt, tools, and current turn
-    exceed the token budget, ``ContextBudgetExceeded`` is raised for a
-    deterministic runtime fallback.
+    tool-call/tool-result pairs. Older history outside that window is passed to
+    ``summary_builder`` (when supplied) and the rendered summary is included in
+    the effective system prompt without replacing recent messages. The current
+    user message is required and is preserved verbatim. If the required system
+    prompt, tools, and current turn exceed the token budget,
+    ``ContextBudgetExceeded`` is raised for a deterministic runtime fallback.
     """
     if limits is None:
         limits = ConversationContextLimits.from_env()
@@ -286,17 +320,41 @@ def build_context_window(
         selected_message_count += len(turn)
         estimated_tokens += turn_tokens
 
-    selected_turns.reverse()
+    selected = list(reversed(selected_turns))
     selected_history = [
-        message for turn in selected_turns for message in turn
+        message for turn in selected for message in turn
     ]
     final_messages = [*selected_history, *current_turn]
-    dropped_messages = max(0, len(prior) - len(selected_history))
-
+    dropped = turns[: len(turns) - len(selected)]
+    dropped_messages_flat = [
+        message for turn in dropped for message in turn
+    ]
+    summary = _safe_summary(summary_builder, dropped_messages_flat)
+    effective_prompt = _compose_system_prompt(system_prompt, summary)
+    final_estimated_tokens = estimate_request_tokens(
+        system_prompt=effective_prompt,
+        tools=tools,
+        history=final_messages,
+    )
+    if (
+        summary is not None
+        and final_estimated_tokens > limits.max_context_tokens
+    ):
+        # Recent messages are preserved in full. If the summary does not fit in
+        # the remaining budget, omit it rather than dropping recent context.
+        summary = None
+        effective_prompt = system_prompt
+        final_estimated_tokens = estimate_request_tokens(
+            system_prompt=effective_prompt,
+            tools=tools,
+            history=final_messages,
+        )
     return ContextWindow(
         messages=tuple(final_messages),
-        estimated_tokens=estimated_tokens,
-        dropped_messages=dropped_messages,
+        estimated_tokens=final_estimated_tokens,
+        dropped_messages=max(0, len(prior) - len(selected_history)),
         max_history_messages=limits.max_history_messages,
         max_context_tokens=limits.max_context_tokens,
+        summary=summary,
+        effective_system_prompt=effective_prompt,
     )

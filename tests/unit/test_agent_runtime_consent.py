@@ -24,6 +24,12 @@ from app.consent import (
     LEAD_CONSENT_REFUSAL_REPLY,
     LEAD_CONSENT_REQUEST_WORDING,
 )
+from app.contact_collection import (
+    CONTACT_DETAILS_ALREADY_KNOWN,
+    CONTACT_REQUEST_FULL_NAME,
+    CONTACT_REQUEST_PHONE,
+    CONTACT_REQUEST_PHONE_AND_NAME,
+)
 from app.db.actions import LEAD_CAPTURE_PURPOSE
 from app.llm.client import LLMMessage, LLMResponse, ToolCall
 from app.llm.fake import FakeLLMClient
@@ -575,8 +581,11 @@ def test_assistant_can_request_contact_details_after_recorded_consent(
         session_factory=session_factory,
     )
 
-    assert result.reply == "What is your phone number so I can save your lead?"
+    assert result.reply == CONTACT_REQUEST_PHONE_AND_NAME
+    assert "phone number" in result.reply
+    assert "full name" in result.reply
     assert "backend state): granted." in fake.requests[0].system_prompt
+    assert "Trusted contact collection state" in fake.requests[0].system_prompt
 
 
 def test_max_iterations_after_blocked_lead_still_asks_for_consent(
@@ -627,3 +636,197 @@ def test_context_consent_from_another_conversation_is_not_reported_as_granted(
     )
 
     assert "backend state): not granted." in fake.requests[0].system_prompt
+
+
+def test_runtime_after_consent_asks_phone_and_full_name_together(
+    consent_store,
+):
+    consent_store.record_consent(
+        None,
+        conversation_id="conv-contact-combined",
+        purpose=LEAD_CAPTURE_PURPOSE,
+        wording_shown=LEAD_CONSENT_REQUEST_WORDING,
+        granted=True,
+    )
+    fake = FakeLLMClient(
+        [text_response("What is your phone number so I can save your lead?")]
+    )
+
+    result = run_agent(
+        "conv-contact-combined",
+        "Please help me save my details.",
+        client=fake,
+        session_factory=session_factory,
+    )
+
+    assert result.reply == CONTACT_REQUEST_PHONE_AND_NAME
+    prompt = fake.requests[0].system_prompt
+    assert "- full name: missing" in prompt
+    assert "- phone number: missing" in prompt
+    assert "phone number and full name together" in prompt
+
+
+def test_runtime_asks_only_for_missing_full_name_when_phone_known(
+    consent_store,
+):
+    consent_store.record_consent(
+        None,
+        conversation_id="conv-contact-name-missing",
+        purpose=LEAD_CAPTURE_PURPOSE,
+        wording_shown=LEAD_CONSENT_REQUEST_WORDING,
+        granted=True,
+    )
+    consent_store.messages["conv-contact-name-missing"] = [
+        LLMMessage(
+            role="user",
+            content="My phone number is +251911234567.",
+        ),
+    ]
+    fake = FakeLLMClient(
+        [text_response("What's your phone number and full name?")]
+    )
+
+    result = run_agent(
+        "conv-contact-name-missing",
+        "Okay, please continue.",
+        client=fake,
+        session_factory=session_factory,
+    )
+
+    assert result.reply == CONTACT_REQUEST_FULL_NAME
+    assert "full name" in result.reply
+    assert "phone" not in result.reply.lower()
+    prompt = fake.requests[0].system_prompt
+    assert "- full name: missing" in prompt
+    assert "- phone number: +251911234567" in prompt
+    assert "ask only for the missing full name" in prompt
+
+
+def test_runtime_asks_only_for_missing_phone_when_name_known(
+    consent_store,
+):
+    consent_store.record_consent(
+        None,
+        conversation_id="conv-contact-phone-missing",
+        purpose=LEAD_CAPTURE_PURPOSE,
+        wording_shown=LEAD_CONSENT_REQUEST_WORDING,
+        granted=True,
+    )
+    consent_store.messages["conv-contact-phone-missing"] = [
+        LLMMessage(role="user", content="My name is Hanna Bekele."),
+    ]
+    fake = FakeLLMClient(
+        [text_response("What's your phone number and full name?")]
+    )
+
+    result = run_agent(
+        "conv-contact-phone-missing",
+        "Okay, please continue.",
+        client=fake,
+        session_factory=session_factory,
+    )
+
+    assert result.reply == CONTACT_REQUEST_PHONE
+    assert "phone number" in result.reply
+    assert "full name" not in result.reply
+    prompt = fake.requests[0].system_prompt
+    assert "- full name: Hanna Bekele" in prompt
+    assert "- phone number: missing" in prompt
+    assert "ask only for the missing phone number" in prompt
+
+
+def test_runtime_does_not_repeat_contact_question_when_details_known(
+    consent_store,
+):
+    consent_store.record_consent(
+        None,
+        conversation_id="conv-contact-known",
+        purpose=LEAD_CAPTURE_PURPOSE,
+        wording_shown=LEAD_CONSENT_REQUEST_WORDING,
+        granted=True,
+    )
+    consent_store.messages["conv-contact-known"] = [
+        LLMMessage(
+            role="user",
+            content=(
+                "My name is Hanna Bekele and my phone number is "
+                "+251911234567."
+            ),
+        ),
+        LLMMessage(
+            role="assistant",
+            content="Thank you, I have your contact details.",
+        ),
+    ]
+    fake = FakeLLMClient(
+        [text_response("What is your phone number?")]
+    )
+
+    result = run_agent(
+        "conv-contact-known",
+        "That's all for now, thanks.",
+        client=fake,
+        session_factory=session_factory,
+    )
+
+    assert result.reply == CONTACT_DETAILS_ALREADY_KNOWN
+    assert "?" not in result.reply
+    assert "do not ask for them again" in fake.requests[0].system_prompt
+
+
+def test_runtime_blocks_combined_contact_request_before_consent(
+    consent_store,
+):
+    fake = FakeLLMClient(
+        [
+            text_response(
+                "Please share your phone number and full name so the agency "
+                "can follow up."
+            )
+        ]
+    )
+
+    result = run_agent(
+        "conv-contact-before-consent",
+        "I want to buy an apartment.",
+        client=fake,
+        session_factory=session_factory,
+    )
+
+    assert result.reply == LEAD_CONSENT_REQUEST_WORDING
+    assert consent_store.consents == []
+    assert "backend state): not granted." in fake.requests[0].system_prompt
+
+
+def test_runtime_prompts_validation_for_invalid_contact_value(
+    consent_store,
+):
+    consent_store.record_consent(
+        None,
+        conversation_id="conv-contact-invalid",
+        purpose=LEAD_CAPTURE_PURPOSE,
+        wording_shown=LEAD_CONSENT_REQUEST_WORDING,
+        granted=True,
+    )
+    consent_store.messages["conv-contact-invalid"] = [
+        LLMMessage(
+            role="user",
+            content="My name is Hanna Bekele and my phone is abc.",
+        ),
+    ]
+    fake = FakeLLMClient(
+        [text_response("What is your phone number?")]
+    )
+
+    result = run_agent(
+        "conv-contact-invalid",
+        "Please continue.",
+        client=fake,
+        session_factory=session_factory,
+    )
+
+    assert result.reply == CONTACT_REQUEST_PHONE
+    prompt = fake.requests[0].system_prompt
+    assert "recently provided phone or email was invalid" in prompt
+    assert "- full name: Hanna Bekele" in prompt
+    assert "- phone number: missing" in prompt

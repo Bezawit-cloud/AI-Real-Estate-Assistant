@@ -757,6 +757,80 @@ def test_no_results_reply_is_not_flagged_as_an_unsupported_property_claim():
     assert result.is_grounded, result.violations
 
 
+def test_no_results_clause_is_not_bound_to_an_alternative_property():
+    alternative = {
+        **P348_SUMMARY,
+        "area": {"id": 94, "name": "Gulele"},
+    }
+    payload = {
+        "status": "ok",
+        "data": {
+            "match_status": "no_match",
+            "count": 0,
+            "limit": 20,
+            "resolved_area": {
+                "raw": "Bole",
+                "area_id": 91,
+                "canonical_name": "Bole",
+                "matched_alias": None,
+            },
+            "properties": [],
+            "alternatives": [
+                {
+                    "is_match": False,
+                    "relaxed_filter": "area",
+                    "unmet_requirements": ["area=Bole"],
+                    "explanation": "Alternative in a different area.",
+                    "property": deepcopy(alternative),
+                }
+            ],
+        },
+    }
+
+    result = check_grounding(
+        "Congratulations on your wedding! I couldn't find a rental house in "
+        "Bole right now. As an alternative, Property 348 is a 4-bedroom house "
+        "in Gulele for 42,000,000 ETB total.",
+        results("search_properties", payload),
+    )
+
+    assert result.is_grounded, result.violations
+
+
+def test_search_request_framing_is_not_treated_as_a_property_area_claim():
+    alternative = {
+        **P348_SUMMARY,
+        "area": {"id": 94, "name": "Gulele"},
+    }
+    payload = {
+        "status": "ok",
+        "data": {
+            "match_status": "no_match",
+            "count": 0,
+            "limit": 20,
+            "properties": [],
+            "alternatives": [
+                {
+                    "is_match": False,
+                    "relaxed_filter": "area",
+                    "unmet_requirements": ["area"],
+                    "explanation": "Alternative in a different area.",
+                    "property": deepcopy(alternative),
+                }
+            ],
+        },
+    }
+
+    result = check_grounding(
+        "You asked for a rental house in Bole. I couldn't find an exact "
+        "match. As an alternative, Property 348 is a 4-bedroom house in "
+        "Gulele for 42,000,000 ETB total.",
+        results("search_properties", payload),
+    )
+
+    assert result.is_grounded, result.violations
+
+
 def test_budget_constraint_is_not_compared_as_a_property_price():
     result = check_grounding(
         "I found a listing under 60,000 ETB. Property 346 rents for 55,000 ETB per month.",

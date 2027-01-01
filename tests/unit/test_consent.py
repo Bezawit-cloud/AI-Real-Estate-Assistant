@@ -102,5 +102,8 @@ def test_contact_detail_requests_are_recognized():
         "I saved your contact details.",
         "Here are the property details.",
         "Which area are you interested in?",
+        "Your viewing request has been submitted. The agency will contact "
+        "you to confirm.",
+        "The agency will contact you to confirm your viewing.",
     ):
         assert is_contact_details_request(message) is False

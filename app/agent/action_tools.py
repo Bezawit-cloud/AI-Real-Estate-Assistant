@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from collections.abc import Callable
 from typing import Any
 
@@ -31,6 +30,11 @@ from app.db.actions import (
     is_valid_lead_capture_consent,
 )
 from app.db.conversations import load_messages
+from app.contact_collection import (
+    is_valid_email,
+    is_valid_name,
+    is_valid_phone,
+)
 from app.db.search import get_property_by_id
 from app.handoff import (
     HandoffReason,
@@ -52,13 +56,10 @@ ACTION_TOOL_NAMES = frozenset(
     }
 )
 
-_PHONE_PATTERN = re.compile(r"^\+?[0-9()\-\s]{5,30}$")
-_EMAIL_PATTERN = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
-
 def _clean_name(value: str) -> str:
-    cleaned = value.strip()
-    if not cleaned:
-        raise ValueError("name must not be blank")
+    cleaned = " ".join(value.split())
+    if not is_valid_name(cleaned):
+        raise ValueError("name must be a valid name")
     return cleaned
 
 
@@ -66,7 +67,7 @@ def _clean_phone(value: str | None) -> str | None:
     if value is None:
         return None
     cleaned = value.strip()
-    if not _PHONE_PATTERN.fullmatch(cleaned):
+    if not is_valid_phone(cleaned):
         raise ValueError("phone must be a valid phone number")
     return cleaned
 
@@ -75,7 +76,7 @@ def _clean_email(value: str | None) -> str | None:
     if value is None:
         return None
     cleaned = value.strip().lower()
-    if not _EMAIL_PATTERN.fullmatch(cleaned):
+    if not is_valid_email(cleaned):
         raise ValueError("email must be a valid email address")
     return cleaned
 

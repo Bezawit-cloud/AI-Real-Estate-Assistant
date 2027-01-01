@@ -200,12 +200,28 @@ _SYNTH_CODE_RE = re.compile(r"\bSYNTH-\d+\b", re.IGNORECASE)
 _EXPLICIT_TITLE_RE = re.compile(
     r"(?i)\b(?:titled|title|named|called)\b\s*(?:is|:)?\s*[\"“']?([^\"”'\n.;]+)"
 )
+_SEARCH_CONTEXT_RE = re.compile(
+    r"(?i)^\s*(?:"
+    r"you(?:'re|\s+are)?\s+(?:looking|searching|asking)|"
+    r"you\s+(?:asked|wanted|requested)|"
+    r"(?:for\s+)?your\s+(?:search|request|query)"
+    r")\b"
+)
+
 _NO_RESULTS_RE = re.compile(
     r"(?i)\b(?:"
-    r"no\s+(?:\w+\s+){0,3}(?:properties|listings|results|matches)|"
+    r"no\s+(?:\w+\s+){0,3}"
+    r"(?:properties|property|listings?|results?|matches?|homes?|houses?|"
+    r"apartments?|rentals?|options?)|"
     r"(?:didn't|did\s+not|couldn't|could\s+not)\s+find\s+"
-    r"(?:any\s+)?(?:properties|listings|results|matches)|"
-    r"0\s+(?:properties|listings|results|matches)"
+    r"(?:any\s+)?(?:\w+\s+){0,3}"
+    r"(?:properties|property|listings?|results?|matches?|homes?|houses?|"
+    r"apartments?|rentals?|options?)|"
+    r"(?:don't|do\s+not|doesn't|does\s+not)\s+(?:currently\s+)?have\s+"
+    r"(?:any\s+)?(?:\w+\s+){0,3}"
+    r"(?:properties|property|listings?|results?|matches?|homes?|houses?|"
+    r"apartments?|rentals?|options?)|"
+    r"0\s+(?:properties|listings?|results?|matches?|homes?|houses?)"
     r")\b"
 )
 
@@ -712,14 +728,17 @@ class _Checker:
 
         self._check_explicit_title_claim(clause, explicit_ids)
 
-        # A "no results" reply has no property to bind area/count/price
-        # phrases to; do not turn its search filters into property claims.
+        # A "no results" clause states search filters, not claims about a
+        # property. Alternatives may still be present in evidence, so bind
+        # any alternative details only in a clause that identifies it.
         if (
-            not self.evidence.properties
-            and not explicit_ids
+            not explicit_ids
             and not title_matches
             and not code_claims
-            and _NO_RESULTS_RE.search(clause)
+            and (
+                _NO_RESULTS_RE.search(clause)
+                or _SEARCH_CONTEXT_RE.search(clause)
+            )
         ):
             return
 

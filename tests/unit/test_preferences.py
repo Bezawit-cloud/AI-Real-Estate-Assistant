@@ -3,6 +3,7 @@ from app.preferences import (
     RELATIVE_BUDGET_CLARIFICATION,
     PreferenceValues,
     format_preferences_for_prompt,
+    is_temporary_message,
     merge_preferences,
     parse_preference_update,
 )
@@ -420,6 +421,41 @@ def test_non_preference_numbers_and_phrases_do_not_create_false_updates():
         "property_type": "house",
     }
     assert parse_preference_update("I have a lot of questions.").changes == {}
+    uncertain_details = parse_preference_update(
+        "I need a rental apartment but I am not sure about the details."
+    )
+    assert uncertain_details.changes == {
+        "listing_type": "rent",
+        "property_type": "apartment",
+    }
+    assert uncertain_details.clarification is None
+    assert parse_preference_update(
+        "I'm not sure if I want 2 bedrooms."
+    ).clarification is not None
+    for message in (
+        "I want to rent a house around Bole.",
+        "I am looking for a home to rent aounf Bole",
+        "looking to rent a house arounfd bole",
+    ):
+        update = parse_preference_update(message)
+        assert update.changes["area"] == "Bole", message
+        assert update.changes["listing_type"] == "rent", message
+    typo_update = parse_preference_update(
+        "im looking for hoem to live you to rent aounf bole"
+    )
+    assert typo_update.changes == {
+        "area": "Bole",
+        "listing_type": "rent",
+        "property_type": "house",
+    }
+    fiance_update = parse_preference_update(
+        "thank ypu so me and my finaavce looking for hom eto rend around bole"
+    )
+    assert fiance_update.changes == {
+        "area": "Bole",
+        "listing_type": "rent",
+        "property_type": "house",
+    }
 
 
 def test_rephrased_area_updates_and_clears():
@@ -465,3 +501,146 @@ def test_rephrased_clears_for_other_preferences():
     assert parse_preference_update("I don't care about max budget.").changes == {
         "max_budget_etb": None,
     }
+
+
+def test_changing_mind_replaces_previous_preferences():
+    current = PreferenceValues(
+        area="Bole",
+        listing_type="rent",
+        property_type="house",
+        bedrooms=2,
+        max_budget_etb=50_000,
+    )
+
+    area_update = merge_preferences(
+        current,
+        parse_preference_update("I changed my mind, I want Yeka instead."),
+    )
+    assert area_update.values.area == "Yeka"
+    assert area_update.values.listing_type == "rent"
+    assert area_update.values.property_type == "house"
+    assert area_update.values.bedrooms == 2
+
+    use_update = merge_preferences(
+        area_update.values,
+        parse_preference_update("I don't want to rent, I want to buy."),
+    )
+    assert use_update.values.listing_type == "sale"
+
+    type_update = merge_preferences(
+        use_update.values,
+        parse_preference_update(
+            "I don't want a house, I want an apartment."
+        ),
+    )
+    assert type_update.values.property_type == "apartment"
+
+
+def test_explicit_corrections_apply_latest_values():
+    assert parse_preference_update(
+        "Actually I meant Yeka, not Bole."
+    ).changes == {"area": "Yeka"}
+    assert parse_preference_update(
+        "Change the area from Bole to Yeka."
+    ).changes == {"area": "Yeka"}
+    assert parse_preference_update(
+        "Actually Yeka, not Bole."
+    ).changes == {"area": "Yeka"}
+    assert parse_preference_update(
+        "Actually I want an apartment instead of a house."
+    ).changes == {"property_type": "apartment"}
+    assert parse_preference_update(
+        "Not 2 bedrooms, I meant 3 bedrooms."
+    ).changes == {"bedrooms": 3}
+    assert parse_preference_update(
+        "I want 3 bedrooms instead of 2 bedrooms."
+    ).changes == {"bedrooms": 3}
+
+    current = PreferenceValues(area="Bole", bedrooms=2)
+    corrected = merge_preferences(
+        current,
+        parse_preference_update("Actually I meant Yeka, not Bole."),
+    )
+    assert corrected.values.area == "Yeka"
+    assert corrected.values.bedrooms == 2
+
+
+def test_removing_outdated_preferences_clears_only_named_fields():
+    current = PreferenceValues(
+        area="Bole",
+        listing_type="rent",
+        property_type="house",
+        bedrooms=2,
+        furnished=True,
+        max_budget_etb=50_000,
+    )
+
+    expected_clears = (
+        ("I don't want to live in Bole anymore.", "area"),
+        ("I no longer want to rent.", "listing_type"),
+        ("I don't want a house anymore.", "property_type"),
+        ("Remove the bedroom preference.", "bedrooms"),
+        ("I no longer care about furnished.", "furnished"),
+        ("Clear my max budget.", "max_budget_etb"),
+    )
+    for message, field_name in expected_clears:
+        merged = merge_preferences(current, parse_preference_update(message))
+        assert getattr(merged.values, field_name) is None, message
+        other_fields = [
+            name
+            for name in PreferenceValues.model_fields
+            if name != field_name
+        ]
+        for other in other_fields:
+            assert getattr(merged.values, other) == getattr(
+                current,
+                other,
+            ), (message, other)
+
+
+def test_temporary_preferences_do_not_change_saved_values():
+    current = PreferenceValues(
+        area="Yeka",
+        listing_type="rent",
+        property_type="apartment",
+        max_budget_etb=50_000,
+    )
+    message = "For now I need a 2 bedroom apartment in Bole under 40k."
+    patch = parse_preference_update(message)
+
+    assert is_temporary_message(message) is True
+    assert patch.changes == {}
+    assert patch.temporary_changes == {
+        "area": "Bole",
+        "property_type": "apartment",
+        "bedrooms": 2,
+        "max_budget_etb": 40_000,
+    }
+
+    merged = merge_preferences(current, patch)
+    assert merged.values == current
+    assert merged.changed_fields == ()
+    assert merged.temporary_changes == patch.temporary_changes
+
+
+def test_ambiguous_preferences_are_not_saved_permanently():
+    current = PreferenceValues(area="Bole", bedrooms=2)
+    cases = (
+        ("Maybe in Yeka.", "area"),
+        ("I prefer Bole or Yeka.", "area"),
+        ("I need 2 or 3 bedrooms.", "bedrooms"),
+        ("Maybe around 40k.", "max_budget_etb"),
+    )
+    for message, field_name in cases:
+        patch = parse_preference_update(message)
+        assert patch.changes == {}, message
+        assert patch.clarification is not None, message
+        merged = merge_preferences(current, patch)
+        assert merged.values == current, message
+        assert merged.changed_fields == (), message
+
+    ambiguous_temporal = parse_preference_update(
+        "For now maybe I want 2 bedrooms."
+    )
+    assert ambiguous_temporal.temporary_changes == {}
+    assert ambiguous_temporal.clarification is not None

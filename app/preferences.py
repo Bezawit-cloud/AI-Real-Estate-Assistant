@@ -35,6 +35,18 @@ PREFERENCE_FIELDS = (
 
 RELATIVE_BUDGET_CLARIFICATION = "What is your new maximum budget in ETB?"
 BUDGET_CONFLICT_CLARIFICATION = "Which budget range should I use?"
+PREFERENCE_AMBIGUITY_CLARIFICATION = "Could you confirm which option you prefer?"
+
+_FIELD_CLARIFICATIONS = {
+    "area": "Which area would you prefer?",
+    "min_budget_etb": "Which budget range would you prefer?",
+    "max_budget_etb": "Which budget range would you prefer?",
+    "bedrooms": "How many bedrooms would you prefer?",
+    "bathrooms": "How many bathrooms would you prefer?",
+    "property_type": "Which property type would you prefer?",
+    "listing_type": "Are you looking to rent or buy?",
+    "furnished": "Would you prefer furnished or unfurnished?",
+}
 
 # Deterministic relative-budget rules. The stored max budget is preferred as
 # the reference; a stored min budget is used only when no max is present.
@@ -111,6 +123,9 @@ class PreferencePatch:
     changes: dict[str, Any] = field(default_factory=dict)
     clarification: str | None = None
     relative_budget: RelativeBudgetRequest | None = None
+    # Mentions qualified as temporary are kept separate so they never become
+    # long-term persisted preferences.
+    temporary_changes: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -120,6 +135,7 @@ class PreferenceMergeResult:
     values: PreferenceValues
     changed_fields: tuple[str, ...]
     clarification: str | None = None
+    temporary_changes: dict[str, Any] = field(default_factory=dict)
 
 
 # ---------------------------------------------------------------------------
@@ -139,7 +155,13 @@ _AREA_CLEAR_PATTERNS = (
     ),
     re.compile(r"\b(?:anywhere|any\s+place|any\s+location)\b", re.IGNORECASE),
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?"
+        r"\b(?:clear|remove|forget|reset|drop|delete)\s+(?:the\s+|my\s+)?"
+        r"(?:area|location|place)(?:\s+preference)?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bno\s+longer\s+(?:care|mind|need|want)\s+"
+        r"(?:about\s+|a\s+|an\s+|the\s+)?"
         r"(?:area|location|place)(?:\s+preference)?\b",
         re.IGNORECASE,
     ),
@@ -191,6 +213,43 @@ _AREA_CLEAR_PATTERNS = (
     re.compile(r"\b(?:doesn't|does\s+not)\s+matter\s+where\b", re.IGNORECASE),
 )
 
+_AREA_REPLACEMENT_PATTERNS = (
+    # "Change the area from Bole to Yeka."
+    re.compile(
+        r"\b(?:change|switch|move|shift)\s+(?:the\s+|my\s+)?"
+        r"(?:area|location)\s+from\s+[^,.;!?]+\s+to\s+"
+        r"(?P<area>[^,.;!?]+)",
+        re.IGNORECASE,
+    ),
+    # "I don't want to live in Bole anymore, I want Yeka."
+    re.compile(
+        r"\b(?:i\s+)?(?:don't|do\s+not|no\s+longer)\s+"
+        r"(?:want|need|wish)?\s*(?:to\s+)?"
+        r"(?:live|stay|be|rent|buy)?\s*(?:in|at|around|near)?\s*"
+        r"[^,.;!?]+[,;]\s*(?:i\s+)?(?:want|need|prefer|would\s+like|"
+        r"choose|rather\s+have)\s+"
+        r"(?:to\s+(?:live|stay|move|rent|buy)\s+)?"
+        r"(?:in|at|around|near)?\s*(?P<area>[^,.;!?]+)",
+        re.IGNORECASE,
+    ),
+    # "I changed my mind, I want Yeka instead."
+    re.compile(
+        r"\b(?:i\s+)?(?:changed\s+my\s+mind|on\s+second\s+thought|"
+        r"actually|correction)\b.{0,40}\b(?:want|need|prefer|would\s+like|"
+        r"choose)\s+(?:to\s+(?:live|stay|move|rent|buy)\s+)?"
+        r"(?:in|at|around|near)?\s*(?P<area>[^,.;!?]+?)"
+        r"(?=\s+instead\b|[.;!?]|$)",
+        re.IGNORECASE,
+    ),
+    # "I want Yeka instead."
+    re.compile(
+        r"\b(?:i\s+)?(?:want|need|prefer|would\s+like)\s+"
+        r"(?:to\s+(?:live|stay|move|rent|buy)\s+)?"
+        r"(?:in|at|around|near)?\s*(?P<area>[^,.;!?]+?)\s+instead\b",
+        re.IGNORECASE,
+    ),
+)
+
 _AREA_PATTERNS = (
     re.compile(
         r"\b(?:change|switch|move|set|update)\s+(?:the\s+)?"
@@ -220,11 +279,22 @@ _AREA_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
+        r"\b(?:i\s+meant|i\s+said|correction)\s*[:,]?\s*"
+        r"(?P<area>[^,.;!?]+)",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:actually|correction|no\s*,?\s*wait)\s*,?\s*"
+        r"(?P<area>[^,.;!?]+?)\s*,?\s*(?:not|instead\s+of)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
         r"\bwhat\s+about\s+(?P<area>[^,.;!?]+)",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:in|at|around|near)\s+(?P<area>[^,.;!?]+)",
+        r"\b(?:in|at|around|near|arounfd|arounf|aroun|aroud|arond|aounf|"
+        r"arund|round)\s+(?P<area>[^,.;!?]+)",
         re.IGNORECASE,
     ),
 )
@@ -244,8 +314,26 @@ _AREA_STOP_WORDS = re.compile(
     r"future|road|roads|street|streets|station|corner|quiet|busy|hurry|rush|"
     r"fact|case|point|time|night|day|week|month|weekend|today|tomorrow|soon|"
     r"addition|total|all|both|either|neither|now|actually|instead|also|"
+    r"anymore|currently|previously|rather|parking|balcony|elevator|gym|"
+    r"garden|security|generator|furniture|kitchen|pool|wifi|internet|"
+    r"i|we|they|he|she|you|meant|said|actually|maybe|perhaps|probably|"
+    r"still|only|"
     r"one|two|three|four|five|six|seven|eight|nine|ten)\b",
     re.IGNORECASE,
+)
+
+_AREA_NEGATION_CLEAR_PATTERNS = (
+    re.compile(
+        r"\b(?:i\s+)?(?:don't|do\s+not|no\s+longer)\s+"
+        r"(?:want|need|wish)?\s*(?:to\s+)?"
+        r"(?:live|stay|be)\s+in\b.{0,80}\b(?:anymore|any\s+more)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:i\s+)?(?:don't|do\s+not)\s+want\s+"
+        r"(?:the\s+)?(?:area|location)\b.{0,40}\b(?:anymore|any\s+more)\b",
+        re.IGNORECASE,
+    ),
 )
 
 _PROPERTY_TYPE_PATTERNS = {
@@ -254,7 +342,8 @@ _PROPERTY_TYPE_PATTERNS = {
         re.IGNORECASE,
     ),
     "house": re.compile(
-        r"\b(?:house|houses|home|homes|villa|villas|bungalow)\b|ቤት",
+        r"\b(?:house|houses|home|homes|hoem|hoems|hom|homs|hme|villa|"
+        r"villas|bungalow)\b|ቤት",
         re.IGNORECASE,
     ),
     "land": re.compile(r"\b(?:land|plots?)\b|መሬት", re.IGNORECASE),
@@ -264,6 +353,57 @@ _PROPERTY_TYPE_PATTERNS = {
         re.IGNORECASE,
     ),
 }
+
+_PROPERTY_TYPE_WORDS = {
+    "apartment": "apartment",
+    "apartments": "apartment",
+    "flat": "apartment",
+    "flats": "apartment",
+    "condo": "apartment",
+    "condominium": "apartment",
+    "house": "house",
+    "houses": "house",
+    "home": "house",
+    "homes": "house",
+    "hoem": "house",
+    "hoems": "house",
+    "hom": "house",
+    "homs": "house",
+    "hme": "house",
+    "villa": "house",
+    "villas": "house",
+    "bungalow": "house",
+    "land": "land",
+    "plot": "land",
+    "plots": "land",
+    "commercial": "commercial",
+    "office": "commercial",
+    "offices": "commercial",
+    "shop": "commercial",
+    "shops": "commercial",
+    "store": "commercial",
+    "stores": "commercial",
+    "retail": "commercial",
+}
+_PROPERTY_TYPE_NEGATION_PATTERNS = (
+    re.compile(
+        r"\b(?:not|isn't|is\s+not|don't\s+want|do\s+not\s+want|"
+        r"no\s+longer\s+want|no\s+longer\s+need|don't\s+need|"
+        r"do\s+not\s+need|not\s+looking\s+for|stop\s+looking\s+for)\s+"
+        r"(?:a\s+|an\s+|the\s+)?"
+        r"(?P<type>apartment|apartments|flat|flats|condo|condominium|"
+        r"house|houses|home|homes|villa|villas|bungalow|land|plot|plots|"
+        r"commercial|office|offices|shop|shops|store|stores|retail)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\binstead\s+of\s+(?:a\s+|an\s+|the\s+)?"
+        r"(?P<type>apartment|apartments|flat|flats|condo|condominium|"
+        r"house|houses|home|homes|villa|villas|bungalow|land|plot|plots|"
+        r"commercial|office|offices|shop|shops|store|stores|retail)\b",
+        re.IGNORECASE,
+    ),
+)
 
 _PROPERTY_TYPE_CLEAR_PATTERNS = (
     re.compile(
@@ -276,7 +416,13 @@ _PROPERTY_TYPE_CLEAR_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?property\s+type\b",
+        r"\b(?:clear|remove|forget|reset|drop|delete)\s+"
+        r"(?:the\s+|my\s+)?property\s+type(?:\s+preference)?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bno\s+longer\s+(?:care|mind|need|want)\s+"
+        r"(?:about\s+|a\s+|an\s+|the\s+)?property\s+type\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -297,7 +443,18 @@ _LISTING_TYPE_CLEAR_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?listing\s+type\b",
+        r"\b(?:clear|remove|forget|reset|drop|delete)\s+"
+        r"(?:the\s+|my\s+)?listing\s+type(?:\s+preference)?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bno\s+longer\s+(?:care|mind|need|want)\s+"
+        r"(?:about\s+|a\s+|an\s+|the\s+)?listing\s+type\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:don't|do\s+not|doesn't|does\s+not)\s+care\s+(?:if\s+)?"
+        r"(?:it(?:'s|\s+is)\s+)?(?:for\s+)?(?:rent|rental|sale|buying)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -329,7 +486,25 @@ _BEDROOM_CLEAR_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?bedrooms?\b",
+        r"\b(?:clear|remove|forget|reset|drop|delete)\s+"
+        r"(?:the\s+|my\s+|any\s+)?(?:\d+\s+)?bedrooms?"
+        r"(?:\s+(?:preference|requirement|filter))?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bno\s+longer\s+(?:care|mind|need|want)\s+"
+        r"(?:about\s+|a\s+|an\s+|the\s+)?(?:specific\s+)?"
+        r"(?:\d+\s+)?bedrooms?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:don't|do\s+not|no\s+longer)\s+(?:need|want|care\s+about|mind)\s+"
+        r"(?:\d+\s+)?bedrooms?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bbedrooms?\s+(?:is|are)?\s*no\s+longer\s+"
+        r"(?:needed|important|required)\b",
         re.IGNORECASE,
     ),
     re.compile(r"\bno\s+bedroom\s+preference\b", re.IGNORECASE),
@@ -352,8 +527,18 @@ _BEDROOM_RANGE_PATTERN = re.compile(
     r"\b\d+\s*(?:-|–|to)\s*\d+\s*(?:bed\s*rooms?|beds?|br|bdr)\b",
     re.IGNORECASE,
 )
+_BEDROOM_ALTERNATIVES_PATTERN = re.compile(
+    r"\b\d+\s*(?:or|/)\s*\d+\s*(?:bed\s*rooms?|beds?|br|bdr)\b",
+    re.IGNORECASE,
+)
 _BEDROOM_PATTERN = re.compile(
     r"\b(\d+)\s*(?:-|\s)?\s*(?:bed\s*rooms?|beds?|br|bdr)\b",
+    re.IGNORECASE,
+)
+_BEDROOM_NEGATION_PATTERN = re.compile(
+    r"\b(?:not|instead\s+of|no\s+longer|don't\s+want|do\s+not\s+want|"
+    r"don't\s+need|do\s+not\s+need)\s+\d+\s*"
+    r"(?:bed\s*rooms?|beds?|br|bdr)\b",
     re.IGNORECASE,
 )
 _STUDIO_PATTERN = re.compile(r"\bstudio\b", re.IGNORECASE)
@@ -372,7 +557,13 @@ _FURNISHED_CLEAR_PATTERNS = (
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?furnish(?:ing|ed)?\b",
+        r"\b(?:clear|remove|forget|reset|drop|delete)\s+"
+        r"(?:the\s+|my\s+)?furnish(?:ing|ed)?(?:\s+preference)?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bno\s+longer\s+(?:care|mind|need|want)\s+"
+        r"(?:about\s+|a\s+|an\s+|the\s+)?furnish(?:ing|ed)?\b",
         re.IGNORECASE,
     ),
     re.compile(r"\bunfurnished\s+or\s+furnished\b", re.IGNORECASE),
@@ -414,7 +605,14 @@ _FURNISHED_TRUE_PATTERNS = (
 
 _BUDGET_CLEAR_BOTH_PATTERNS = (
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?(?:budget|price)\b",
+        r"\b(?:clear|remove|forget|reset|drop|delete)\s+"
+        r"(?:the\s+|my\s+)?(?:budget|price)(?:\s+(?:range|limit|preference))?\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\bno\s+longer\s+(?:care|mind|need|want)\s+"
+        r"(?:about\s+|a\s+|an\s+|the\s+)?(?:budget|price)"
+        r"(?:\s+limit)?\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -439,8 +637,8 @@ _BUDGET_CLEAR_BOTH_PATTERNS = (
 
 _BUDGET_CLEAR_MAX_PATTERNS = (
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?(?:max|maximum)\s+"
-        r"(?:budget|price)\b",
+        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+|my\s+)?"
+        r"(?:max|maximum)\s+(?:budget|price)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -461,8 +659,8 @@ _BUDGET_CLEAR_MAX_PATTERNS = (
 
 _BUDGET_CLEAR_MIN_PATTERNS = (
     re.compile(
-        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+)?(?:min|minimum)\s+"
-        r"(?:budget|price)\b",
+        r"\b(?:clear|remove|forget|reset)\s+(?:the\s+|my\s+)?"
+        r"(?:min|minimum)\s+(?:budget|price)\b",
         re.IGNORECASE,
     ),
     re.compile(
@@ -582,6 +780,42 @@ _MAX_BUDGET_PATTERNS = (
 )
 
 
+_AMBIGUITY_HEDGE_PATTERN = re.compile(
+    r"\b(?:maybe|perhaps|possibly|probably|likely|might|tentative|"
+    r"i\s+guess|kind\s+of|sort\s+of|hard\s+to\s+say)\b|"
+    r"\b(?:not\s+sure|unsure|uncertain|not\s+certain)\s+"
+    r"(?:if|whether|which|what|about\s+whether|about\s+which)\b",
+    re.IGNORECASE,
+)
+_AMBIGUITY_EITHER_PATTERN = re.compile(
+    r"\beither\b.{0,80}\bor\b",
+    re.IGNORECASE,
+)
+_AREA_ALTERNATIVES_PATTERN = re.compile(
+    r"\b(?:in|at|around|near|prefer|area\s+is|location\s+is)\s+"
+    r"(?P<first>[A-Za-z][\w'’-]*(?:\s+[A-Za-z][\w'’-]*){0,2})\s+or\s+"
+    r"(?:(?:in|at|around|near)\s+)?"
+    r"(?P<second>[A-Za-z][\w'’-]*(?:\s+[A-Za-z][\w'’-]*){0,2})",
+    re.IGNORECASE,
+)
+_LISTING_ALTERNATIVES_PATTERN = re.compile(
+    r"\b(?:rent|renting|rental)\s+or\s+(?:buy|buying|purchase|sale)\b|"
+    r"\b(?:buy|buying|purchase|sale)\s+or\s+(?:rent|renting|rental)\b",
+    re.IGNORECASE,
+)
+_TEMPORAL_CUE_PATTERN = re.compile(
+    r"\b(?:temporarily|temporary|for\s+now|for\s+the\s+time\s+being|"
+    r"just\s+for\s+(?:now|today|tonight|"
+    r"this\s+(?:week|weekend|month|year|trip)|"
+    r"the\s+(?:weekend|week|month)|"
+    r"a\s+(?:few\s+days|week|month))|"
+    r"short[- ]term|this\s+(?:weekend|week|month)\s+only|"
+    r"right\s+now\s+only|"
+    r"for\s+the\s+(?:weekend|week|month)\s+only)\b",
+    re.IGNORECASE,
+)
+
+
 def _parse_amount_match(
     match: re.Match[str],
     *,
@@ -687,11 +921,26 @@ def _clean_area_candidate(candidate: str) -> str | None:
         return None
     if len(cleaned) > 200:
         return None
+    # Keep acronyms such as "CMC" intact while normalizing lowercase area
+    # names (for example "bole" -> "Bole") from fast or typo-heavy messages.
+    cleaned = " ".join(
+        word[:1].upper() + word[1:] if word else word
+        for word in cleaned.split(" ")
+    )
     return cleaned
 
 
 def _extract_area(text: str) -> Any:
+    for pattern in _AREA_REPLACEMENT_PATTERNS:
+        for match in pattern.finditer(text):
+            candidate = _clean_area_candidate(match.group("area"))
+            if candidate is not None:
+                return candidate
     if any(pattern.search(text) for pattern in _AREA_CLEAR_PATTERNS):
+        return None
+    if any(
+        pattern.search(text) for pattern in _AREA_NEGATION_CLEAR_PATTERNS
+    ):
         return None
     for pattern in _AREA_PATTERNS:
         for match in pattern.finditer(text):
@@ -699,6 +948,29 @@ def _extract_area(text: str) -> Any:
             if candidate is not None:
                 return candidate
     return _UNSET
+
+
+def _listing_negations(text: str) -> tuple[bool, bool, bool]:
+    rent_negated = bool(
+        re.search(
+            r"\b(?:don't|do\s+not|doesn't|does\s+not|not|no\s+longer)\s+"
+            r"(?:want|need|wish)?\s*(?:to\s+)?(?:rent|renting|rental)\b"
+            r"|\binstead\s+of\s+(?:rent|renting|rental)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+    sale_negated = bool(
+        re.search(
+            r"\b(?:don't|do\s+not|doesn't|does\s+not|not|no\s+longer)\s+"
+            r"(?:want|need|wish)?\s*(?:to\s+)?"
+            r"(?:buy|buying|purchase|purchasing)\b"
+            r"|\binstead\s+of\s+(?:buy|buying|purchase|purchasing|sale)\b",
+            text,
+            re.IGNORECASE,
+        )
+    )
+    return rent_negated, sale_negated, (rent_negated or sale_negated)
 
 
 def _extract_listing_type(text: str) -> Any:
@@ -715,18 +987,36 @@ def _extract_listing_type(text: str) -> Any:
     )
     rent = bool(
         re.search(
-            r"\b(?:rent|renting|rental|lease|leasing|for\s+rent)\b",
+            r"\b(?:rent|renting|rental|rnet|reent|rend|rnt|lease|leasing|"
+            r"for\s+rent)\b",
             lowered,
         )
         or "መከራየት" in text
         or "ለመከራየት" in text
         or "ኪራይ" in text
     )
+    rent_negated, sale_negated, any_negation = _listing_negations(text)
+    if rent_negated:
+        rent = False
+    if sale_negated:
+        sale = False
     if sale and not rent:
         return "sale"
     if rent and not sale:
         return "rent"
+    if any_negation and not rent and not sale:
+        return None
     return _UNSET
+
+
+def _property_type_negations(text: str) -> set[str]:
+    negated: set[str] = set()
+    for pattern in _PROPERTY_TYPE_NEGATION_PATTERNS:
+        for match in pattern.finditer(text):
+            canonical = _PROPERTY_TYPE_WORDS.get(match.group("type").lower())
+            if canonical is not None:
+                negated.add(canonical)
+    return negated
 
 
 def _extract_property_type(text: str) -> Any:
@@ -737,6 +1027,23 @@ def _extract_property_type(text: str) -> Any:
         for property_type, pattern in _PROPERTY_TYPE_PATTERNS.items()
         if pattern.search(text)
     ]
+    negated = _property_type_negations(text)
+    if negated:
+        positive_matches = [
+            match for match in matches if match not in negated
+        ]
+        if len(positive_matches) == 1:
+            return positive_matches[0]
+        if not positive_matches and (
+            re.search(r"\b(?:no\s+longer|anymore|any\s+more)\b", text, re.I)
+            or re.search(
+                r"\b(?:don't|do\s+not)\s+(?:want|need)\b",
+                text,
+                re.I,
+            )
+        ):
+            return None
+        return _UNSET
     if len(matches) == 1:
         return matches[0]
     return _UNSET
@@ -745,13 +1052,37 @@ def _extract_property_type(text: str) -> Any:
 def _extract_bedrooms(text: str) -> Any:
     if any(pattern.search(text) for pattern in _BEDROOM_CLEAR_PATTERNS):
         return None
-    if _BEDROOM_RANGE_PATTERN.search(text):
+    if _BEDROOM_RANGE_PATTERN.search(text) or _BEDROOM_ALTERNATIVES_PATTERN.search(
+        text
+    ):
         return _UNSET
-    match = _BEDROOM_PATTERN.search(text)
-    if match is not None:
-        value = int(match.group(1))
-        if 0 <= value <= 10:
-            return value
+    matches = list(_BEDROOM_PATTERN.finditer(text))
+    if matches:
+        negated_spans = [
+            match.span()
+            for match in _BEDROOM_NEGATION_PATTERN.finditer(text)
+        ]
+        positive_values: list[int] = []
+        for match in matches:
+            negated = any(
+                start <= match.start() and match.end() <= end
+                for start, end in negated_spans
+            )
+            if negated:
+                continue
+            value = int(match.group(1))
+            if 0 <= value <= 10:
+                positive_values.append(value)
+        if len(set(positive_values)) == 1:
+            return positive_values[0]
+        if positive_values:
+            return _UNSET
+        if negated_spans and re.search(
+            r"\b(?:not|no\s+longer|anymore|any\s+more|don't|do\s+not)\b",
+            text,
+            re.IGNORECASE,
+        ):
+            return None
         return _UNSET
     if _STUDIO_PATTERN.search(text):
         return 0
@@ -892,6 +1223,79 @@ def _extract_budget_changes(
     return changes, clarification, relative_budget
 
 
+def is_temporary_message(message: str) -> bool:
+    """Return whether a message qualifies preferences as temporary."""
+    return bool(_TEMPORAL_CUE_PATTERN.search(message))
+
+
+def _clarification_for_fields(fields: list[str]) -> str:
+    unique = list(dict.fromkeys(fields))
+    if len(unique) == 1:
+        return _FIELD_CLARIFICATIONS.get(
+            unique[0],
+            PREFERENCE_AMBIGUITY_CLARIFICATION,
+        )
+    return PREFERENCE_AMBIGUITY_CLARIFICATION
+
+
+def _apply_ambiguity_rules(
+    message: str,
+    changes: dict[str, Any],
+    clarification: str | None,
+    relative_budget: RelativeBudgetRequest | None,
+) -> tuple[
+    dict[str, Any],
+    str | None,
+    RelativeBudgetRequest | None,
+    str | None,
+]:
+    ambiguous_fields: list[str] = []
+    hedge = bool(
+        _AMBIGUITY_HEDGE_PATTERN.search(message)
+        or _AMBIGUITY_EITHER_PATTERN.search(message)
+    )
+    if hedge and (changes or relative_budget is not None):
+        ambiguous_fields.extend(changes or {"max_budget_etb"})
+        changes = {}
+        clarification = None
+        relative_budget = None
+
+    if _BEDROOM_RANGE_PATTERN.search(message) or _BEDROOM_ALTERNATIVES_PATTERN.search(
+        message
+    ):
+        changes.pop("bedrooms", None)
+        ambiguous_fields.append("bedrooms")
+
+    if any(
+        _clean_area_candidate(match.group("first")) is not None
+        and _clean_area_candidate(match.group("second")) is not None
+        for match in _AREA_ALTERNATIVES_PATTERN.finditer(message)
+    ):
+        changes.pop("area", None)
+        ambiguous_fields.append("area")
+
+    property_matches = [
+        property_type
+        for property_type, pattern in _PROPERTY_TYPE_PATTERNS.items()
+        if pattern.search(message)
+    ]
+    if len(property_matches) > 1 and re.search(r"\bor\b", message, re.I):
+        changes.pop("property_type", None)
+        ambiguous_fields.append("property_type")
+
+    if _LISTING_ALTERNATIVES_PATTERN.search(message) and not any(
+        pattern.search(message) for pattern in _LISTING_TYPE_CLEAR_PATTERNS
+    ):
+        changes.pop("listing_type", None)
+        ambiguous_fields.append("listing_type")
+
+    if ambiguous_fields:
+        clarification = _clarification_for_fields(ambiguous_fields)
+    return changes, clarification, relative_budget, (
+        _clarification_for_fields(ambiguous_fields) if ambiguous_fields else None
+    )
+
+
 def parse_preference_update(message: str) -> PreferencePatch:
     """Parse only the preference fields explicitly mentioned in a message."""
     changes: dict[str, Any] = {}
@@ -920,6 +1324,28 @@ def parse_preference_update(message: str) -> PreferencePatch:
         message
     )
     changes.update(budget_changes)
+
+    (
+        changes,
+        clarification,
+        relative_budget,
+        ambiguity_clarification,
+    ) = _apply_ambiguity_rules(
+        message,
+        changes,
+        clarification,
+        relative_budget,
+    )
+    if ambiguity_clarification is not None:
+        clarification = ambiguity_clarification
+
+    if _TEMPORAL_CUE_PATTERN.search(message):
+        return PreferencePatch(
+            changes={},
+            clarification=clarification,
+            relative_budget=None,
+            temporary_changes=changes,
+        )
     return PreferencePatch(
         changes=changes,
         clarification=clarification,
@@ -1033,6 +1459,7 @@ def merge_preferences(
         values=values,
         changed_fields=changed_fields,
         clarification=clarification,
+        temporary_changes=dict(patch.temporary_changes),
     )
 
 

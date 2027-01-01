@@ -51,7 +51,7 @@ _CONSENT_REQUEST_PATTERNS = (
 )
 
 _CONTACT_NOUN = (
-    r"(?:contact(?:\s+(?:details|info(?:rmation)?))?|"
+    r"(?:contact\s+(?:details|info(?:rmation)?|number)|"
     r"phone(?:\s+number)?|email(?:\s+address)?|"
     r"your\s+(?:full\s+)?name)"
 )
@@ -59,22 +59,22 @@ _CONTACT_NOUN = (
 _CONTACT_REQUEST_PATTERNS = (
     re.compile(
         r"\b(?:what(?:'s|\s+is)|share|provide|give|send|tell|confirm)\b"
-        r".{0,80}\b" + _CONTACT_NOUN + r"\b",
+        r"[^.!?]{0,80}\b" + _CONTACT_NOUN + r"\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b" + _CONTACT_NOUN + r"\b.{0,80}\b"
+        r"\b" + _CONTACT_NOUN + r"\b[^.!?]{0,80}\b"
         r"(?:what(?:'s|\s+is)|share|provide|give|send|tell|confirm)\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:may|can|could)\s+i\s+(?:have|get)\b.{0,80}\b"
+        r"\b(?:may|can|could)\s+i\s+(?:have|get)\b[^.!?]{0,80}\b"
         + _CONTACT_NOUN
         + r"\b",
         re.IGNORECASE,
     ),
     re.compile(
-        r"\b(?:i\s+need|i'll\s+need|we\s+need)\b.{0,80}\b"
+        r"\b(?:i\s+need|i'll\s+need|we\s+need)\b[^.!?]{0,80}\b"
         + _CONTACT_NOUN
         + r"\b",
         re.IGNORECASE,

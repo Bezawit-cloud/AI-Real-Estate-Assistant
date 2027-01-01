@@ -284,3 +284,108 @@ def test_context_limits_reject_invalid_values():
         ConversationContextLimits(max_history_messages=-1)
     with pytest.raises(ValueError):
         ConversationContextLimits(max_context_tokens=0)
+
+
+def test_summary_receives_only_dropped_history_and_keeps_recent_messages():
+    history = [
+        _user("Old question"),
+        _assistant("Old answer"),
+        _user("Recent question"),
+        _assistant("Recent answer"),
+        _user("Current question"),
+    ]
+    seen = []
+
+    def summary_builder(dropped):
+        seen.extend(message.content for message in dropped)
+        return "Conversation summary: older requirements and property 346."
+
+    window = build_context_window(
+        history,
+        system_prompt="System instructions.",
+        limits=ConversationContextLimits(
+            max_history_messages=2,
+            max_context_tokens=2000,
+        ),
+        summary_builder=summary_builder,
+    )
+
+    assert seen == ["Old question", "Old answer"]
+    assert [message.content for message in window.messages] == [
+        "Recent question",
+        "Recent answer",
+        "Current question",
+    ]
+    assert window.dropped_messages == 2
+    assert window.summary == (
+        "Conversation summary: older requirements and property 346."
+    )
+    assert window.effective_system_prompt == (
+        "System instructions.\n\n"
+        "Conversation summary: older requirements and property 346."
+    )
+    assert window.estimated_tokens <= 2000
+
+
+def test_summary_builder_errors_are_ignored_safely():
+    history = [
+        _user("Old question"),
+        _assistant("Old answer"),
+        _user("Current question"),
+    ]
+
+    def failing_summary_builder(dropped):
+        raise RuntimeError("summary failed")
+
+    window = build_context_window(
+        history,
+        system_prompt="System instructions.",
+        limits=ConversationContextLimits(
+            max_history_messages=0,
+            max_context_tokens=2000,
+        ),
+        summary_builder=failing_summary_builder,
+    )
+
+    assert window.summary is None
+    assert window.effective_system_prompt == "System instructions."
+    assert [message.content for message in window.messages] == [
+        "Current question"
+    ]
+
+
+def test_oversized_summary_is_omitted_before_recent_messages_are_dropped():
+    recent = [
+        _user("Recent question"),
+        _assistant("Recent answer"),
+    ]
+    current = _user("Current question")
+    base = estimate_request_tokens(
+        system_prompt="System instructions.",
+        history=[*recent, current],
+    )
+    history = [
+        _user("Old question"),
+        _assistant("Old answer"),
+        *recent,
+        current,
+    ]
+
+    window = build_context_window(
+        history,
+        system_prompt="System instructions.",
+        limits=ConversationContextLimits(
+            max_history_messages=10,
+            max_context_tokens=base,
+        ),
+        summary_builder=lambda dropped: "x" * 5000,
+    )
+
+    assert window.summary is None
+    assert window.effective_system_prompt == "System instructions."
+    assert [message.content for message in window.messages] == [
+        "Recent question",
+        "Recent answer",
+        "Current question",
+    ]
+    assert window.estimated_tokens <= base
