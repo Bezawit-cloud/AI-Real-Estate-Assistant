@@ -272,6 +272,21 @@ def test_tool_call_rejects_unknown_fields():
         ToolCall(**payload)
 
 
+def test_tool_call_provider_metadata_serializes_only_when_present():
+    plain = ToolCall(**valid_tool_call_payload())
+    enriched = ToolCall(
+        **valid_tool_call_payload(),
+        provider_metadata={"gemini_thought_signature": "c2ln"},
+    )
+
+    assert "provider_metadata" not in plain.model_dump(mode="json")
+    assert enriched.model_dump(mode="json")["provider_metadata"] == {
+        "gemini_thought_signature": "c2ln"
+    }
+    restored = ToolCall.model_validate(enriched.model_dump(mode="json"))
+    assert restored == enriched
+
+
 def test_text_only_response_remains_valid_with_empty_tool_calls():
     response = make_response("plain text")
 

@@ -1,5 +1,6 @@
 """Google Gemini adapter for the provider-independent LLM client contract."""
 
+import base64
 import json
 import os
 from typing import Any
@@ -14,6 +15,7 @@ from pydantic import ValidationError
 # matching how the rest of the app reads configuration.
 from app import config as _project_config  # noqa: F401
 from app.llm.client import (
+    LLMHistoryMessage,
     LLMInvalidResponseError,
     LLMMessage,
     LLMProviderError,
@@ -29,6 +31,7 @@ from app.llm.client import (
 )
 
 DEFAULT_MODEL = "gemini-3.8-flash"
+_THOUGHT_SIGNATURE_KEY = "gemini_thought_signature"
 
 
 def _sanitize_schema(value: Any) -> Any:
@@ -82,12 +85,85 @@ def _build_tools(tools: list[ToolDefinition]) -> list[types.Tool]:
     ]
 
 
-def _to_function_call(call: ToolCall) -> types.FunctionCall:
-    return types.FunctionCall(
+def _requires_thought_signatures(model: str) -> bool:
+    normalized = model.strip().lower()
+    if normalized.startswith("models/"):
+        normalized = normalized.removeprefix("models/")
+    return normalized.startswith("gemini-3")
+
+
+def _encode_thought_signature(value: Any) -> str | None:
+    if isinstance(value, bytes):
+        if not value:
+            return None
+        return base64.b64encode(value).decode("ascii")
+    if isinstance(value, str):
+        if not value:
+            return None
+        return base64.b64encode(value.encode("utf-8")).decode("ascii")
+    return None
+
+
+def _thought_signature_bytes(call: ToolCall) -> bytes | None:
+    metadata = call.provider_metadata or {}
+    encoded = metadata.get(_THOUGHT_SIGNATURE_KEY)
+    if not isinstance(encoded, str) or not encoded:
+        return None
+    try:
+        return base64.b64decode(encoded.encode("ascii"), validate=True)
+    except (ValueError, UnicodeEncodeError):
+        return None
+
+
+def _to_function_call_part(call: ToolCall) -> types.Part:
+    function_call = types.FunctionCall(
         id=call.id,
         name=call.name,
         args=call.arguments,
     )
+    signature = _thought_signature_bytes(call)
+    if signature is None:
+        return types.Part(function_call=function_call)
+    return types.Part(
+        function_call=function_call,
+        thought_signature=signature,
+    )
+
+
+def _filter_unsigned_tool_history(
+    messages: list[LLMHistoryMessage],
+) -> list[LLMHistoryMessage]:
+    """Drop legacy un-signed tool pairs that Gemini 3 cannot replay."""
+    filtered: list[LLMHistoryMessage] = []
+    allowed_call_ids: set[str] = set()
+
+    for message in messages:
+        if isinstance(message, LLMToolCallMessage):
+            signed_calls = [
+                call
+                for call in message.tool_calls
+                if _thought_signature_bytes(call) is not None
+            ]
+            if not signed_calls:
+                continue
+            if len(signed_calls) != len(message.tool_calls):
+                message = LLMToolCallMessage(tool_calls=signed_calls)
+            allowed_call_ids.update(
+                call.id for call in signed_calls if call.id is not None
+            )
+            filtered.append(message)
+        elif isinstance(message, LLMToolResultMessage):
+            results = [
+                result
+                for result in message.tool_results
+                if result.call_id in allowed_call_ids
+            ]
+            if results:
+                filtered.append(LLMToolResultMessage(tool_results=results))
+        else:
+            filtered.append(message)
+
+    return filtered
 
 
 def _to_function_response(result: ToolResult) -> types.FunctionResponse:
@@ -98,10 +174,17 @@ def _to_function_response(result: ToolResult) -> types.FunctionResponse:
     )
 
 
-def _build_contents(request: LLMRequest) -> list[types.Content]:
+def _build_contents(
+    request: LLMRequest,
+    *,
+    require_thought_signatures: bool = False,
+) -> list[types.Content]:
     contents: list[types.Content] = []
+    history = list(request.history)
+    if require_thought_signatures:
+        history = _filter_unsigned_tool_history(history)
 
-    for message in request.history:
+    for message in history:
         if isinstance(message, LLMMessage):
             contents.append(
                 types.Content(
@@ -114,7 +197,7 @@ def _build_contents(request: LLMRequest) -> list[types.Content]:
                 types.Content(
                     role="model",
                     parts=[
-                        types.Part(function_call=_to_function_call(call))
+                        _to_function_call_part(call)
                         for call in message.tool_calls
                     ],
                 )
@@ -192,7 +275,12 @@ class GeminiLLMClient:
         try:
             response = self._client.models.generate_content(
                 model=self._model,
-                contents=_build_contents(request),
+                contents=_build_contents(
+                    request,
+                    require_thought_signatures=_requires_thought_signatures(
+                        self._model
+                    ),
+                ),
                 config=_build_config(request),
             )
         except (httpx2.TimeoutException, TimeoutError) as exc:
@@ -252,15 +340,40 @@ class GeminiLLMClient:
         )
 
 
+def _response_function_call_parts(
+    response: Any,
+) -> list[tuple[Any, Any]] | None:
+    candidates = getattr(response, "candidates", None)
+    if not isinstance(candidates, (list, tuple)) or not candidates:
+        return None
+    content = getattr(candidates[0], "content", None)
+    parts = getattr(content, "parts", None)
+    if not isinstance(parts, list):
+        return None
+    return [
+        (part.function_call, getattr(part, "thought_signature", None))
+        for part in parts
+        if getattr(part, "function_call", None) is not None
+    ]
+
+
 def _extract_tool_calls(response: Any) -> list[ToolCall]:
-    raw_calls = getattr(response, "function_calls", None)
-    if raw_calls is None:
-        return []
-    if not isinstance(raw_calls, list):
-        raise LLMInvalidResponseError("Gemini returned malformed function calls")
+    raw_call_parts = _response_function_call_parts(response)
+    if raw_call_parts is None:
+        raw_calls = getattr(response, "function_calls", None)
+        if raw_calls is None:
+            return []
+        if not isinstance(raw_calls, list):
+            raise LLMInvalidResponseError(
+                "Gemini returned malformed function calls"
+            )
+        raw_call_parts = [(raw_call, None) for raw_call in raw_calls]
 
     calls: list[ToolCall] = []
-    for index, raw_call in enumerate(raw_calls, start=1):
+    for index, (raw_call, raw_signature) in enumerate(
+        raw_call_parts,
+        start=1,
+    ):
         arguments = getattr(raw_call, "args", None)
         if arguments is None:
             arguments = {}
@@ -269,12 +382,19 @@ def _extract_tool_calls(response: Any) -> list[ToolCall]:
                 "Gemini function call arguments were not an object"
             )
 
+        encoded_signature = _encode_thought_signature(raw_signature)
+        provider_metadata = (
+            {_THOUGHT_SIGNATURE_KEY: encoded_signature}
+            if encoded_signature is not None
+            else None
+        )
         try:
             calls.append(
                 ToolCall(
                     id=getattr(raw_call, "id", None) or f"call-{index}",
                     name=getattr(raw_call, "name", None),
                     arguments=arguments,
+                    provider_metadata=provider_metadata,
                 )
             )
         except ValidationError as exc:

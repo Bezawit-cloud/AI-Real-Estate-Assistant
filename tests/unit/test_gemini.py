@@ -1,3 +1,4 @@
+import base64
 import json
 from types import SimpleNamespace
 
@@ -436,7 +437,45 @@ def test_tool_definitions_are_sent_and_auto_execution_is_disabled():
     assert config.automatic_function_calling.disable is True
 
 
+def test_tool_call_thought_signature_is_preserved_in_provider_metadata():
+    signature = b"opaque-gemini-signature"
+    fake = FakeClient(
+        response=SimpleNamespace(
+            text=None,
+            model_version=MODEL,
+            usage_metadata=None,
+            function_calls=None,
+            candidates=[
+                SimpleNamespace(
+                    content=SimpleNamespace(
+                        parts=[
+                            types.Part(
+                                function_call=types.FunctionCall(
+                                    id="call-1",
+                                    name="search_properties",
+                                    args={"area": "Bole"},
+                                ),
+                                thought_signature=signature,
+                            )
+                        ]
+                    )
+                )
+            ],
+        )
+    )
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    result = adapter.complete(
+        make_request(response_schema=None, tools=[search_tool_definition()])
+    )
+
+    assert result.tool_calls[0].provider_metadata == {
+        "gemini_thought_signature": base64.b64encode(signature).decode("ascii")
+    }
+
+
 def test_tool_call_and_result_history_is_translated():
+    signature = b"opaque-gemini-signature"
     history = [
         LLMMessage(role="user", content="Find a place."),
         LLMToolCallMessage(
@@ -445,6 +484,11 @@ def test_tool_call_and_result_history_is_translated():
                     id="call-1",
                     name="search_properties",
                     arguments={"area": "Bole"},
+                    provider_metadata={
+                        "gemini_thought_signature": base64.b64encode(
+                            signature
+                        ).decode("ascii")
+                    },
                 )
             ]
         ),
@@ -480,12 +524,57 @@ def test_tool_call_and_result_history_is_translated():
     assert contents[1].parts[0].function_call.id == "call-1"
     assert contents[1].parts[0].function_call.name == "search_properties"
     assert contents[1].parts[0].function_call.args == {"area": "Bole"}
+    assert contents[1].parts[0].thought_signature == signature
     assert contents[2].parts[0].function_response.id == "call-1"
     assert contents[2].parts[0].function_response.name == "search_properties"
     assert contents[2].parts[0].function_response.response == {"count": 1}
     assert contents[3].parts[0].text == (
         "I need a two-bedroom apartment for rent in Bole."
     )
+
+
+def test_legacy_unsigned_tool_history_is_dropped_for_gemini_3():
+    history = [
+        LLMMessage(role="user", content="Find a place."),
+        LLMToolCallMessage(
+            tool_calls=[
+                ToolCall(
+                    id="call-1",
+                    name="search_properties",
+                    arguments={"area": "Bole"},
+                )
+            ]
+        ),
+        LLMToolResultMessage(
+            tool_results=[
+                ToolResult(
+                    call_id="call-1",
+                    name="search_properties",
+                    result={"count": 1},
+                )
+            ]
+        ),
+    ]
+    fake = FakeClient(response=gemini_response("Let me try again."))
+    adapter = GeminiLLMClient(client=fake, model=MODEL)
+
+    adapter.complete(
+        make_request(
+            history=history,
+            response_schema=None,
+            tools=[search_tool_definition()],
+            user_message="Try again.",
+        )
+    )
+
+    contents = fake.models.last_contents
+    assert [content.role for content in contents] == ["user", "user"]
+    assert [content.parts[0].text for content in contents] == [
+        "Find a place.",
+        "Try again.",
+    ]
+    assert all(content.parts[0].function_call is None for content in contents)
+    assert all(content.parts[0].function_response is None for content in contents)
 
 
 def test_missing_function_call_ids_get_stable_fallback_ids():

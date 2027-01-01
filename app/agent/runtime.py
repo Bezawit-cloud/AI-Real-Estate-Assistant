@@ -796,6 +796,7 @@ def _execute_tool(
 
 def _trace_tool_call(call: ToolCall) -> dict[str, Any]:
     data = call.model_dump(mode="json")
+    data.pop("provider_metadata", None)
     arguments = data.get("arguments", {})
     if isinstance(arguments, dict):
         data["arguments"] = redact_tool_arguments(arguments)

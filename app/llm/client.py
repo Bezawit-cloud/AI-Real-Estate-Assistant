@@ -32,6 +32,12 @@ class ToolCall(BaseModel):
     id: str | None = None
     name: str = Field(min_length=1)
     arguments: dict[str, Any]
+    # Opaque provider continuation data (for example, Gemini thought
+    # signatures) needed to replay a tool call on the next model turn.
+    provider_metadata: dict[str, Any] | None = Field(
+        default=None,
+        exclude_if=lambda value: value is None,
+    )
 
 
 class ToolResult(BaseModel):
